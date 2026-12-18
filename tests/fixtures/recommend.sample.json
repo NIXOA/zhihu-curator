@@ -1,0 +1,303 @@
+{
+  "data": [
+    {
+      "type": "feed",
+      "id": "feed_1",
+      "card_id": "Q_9001_ans_1001",
+      "target": {
+        "type": "answer",
+        "id": 1001,
+        "title": "如何系统理解分布式共识算法 Raft？",
+        "question": {
+          "id": 9001,
+          "title": "如何系统理解分布式共识算法 Raft？",
+          "url": "https://www.zhihu.com/question/9001"
+        },
+        "content": "<p>Raft 将分布式共识问题拆解为三个相对独立的子问题：领导者选举、日志复制与安全性。理解这三者的边界，比死记论文细节更重要。</p><p>首先看任期（term）。每一个任期最多只有一个领导者，任期号在节点之间单调递增，它是拒绝过期请求的第一道防线。选举超时时间应当远大于心跳间隔，同时加入随机抖动，否则所有跟随者会在同一时刻发起选举，导致选票被反复瓜分。</p><p>其次是日志复制。领导者收到客户端命令后，先追加到本地日志，再通过 AppendEntries 并行复制到所有跟随者。当某条日志被复制到多数节点且属于当前任期时，领导者即可推进 commitIndex，并将结果应用到状态机。这里最容易踩的坑是：旧任期的日志即使已经复制到多数节点，也不能直接提交，必须通过提交当前任期的一条日志来间接确认。</p><p>最后是安全性约束。选举限制要求候选人必须拥有不落后于多数节点的日志，从而保证已经提交的日志不会在领导者切换时丢失。工程实现中，快照（snapshot）与日志压缩可以避免日志无限增长，但需要谨慎处理边界索引。</p><p>在真实系统里，网络分区、磁盘抖动与时钟漂移都会放大实现细节的重要性。建议结合 PreVote、ReadIndex 等优化一起理解。最后我们用一个三节点集群的时序图总结整个选举与日志提交过程。</p>",
+        "excerpt": "",
+        "created_time": 1785585600,
+        "updated_time": 1791806400,
+        "voteup_count": 420,
+        "comment_count": 65,
+        "thanks_count": 80,
+        "author": {
+          "id": "author_zhang",
+          "url_token": "zhang-arch",
+          "name": "张三",
+          "headline": "分布式系统工程师",
+          "is_org": false
+        }
+      }
+    },
+    {
+      "type": "feed",
+      "id": "feed_2",
+      "card_id": "P_2002",
+      "target": {
+        "type": "article",
+        "id": 2002,
+        "title": "深入理解 Raft 日志复制与线性一致性",
+        "content": "<p>日志复制是 Raft 保证状态机一致性的核心机制，它把分布式共识归结为一条可复制日志的维护问题。</p><p>每个日志条目包含索引、任期号和命令三部分。领导者为每条新命令分配单调递增的索引，并不断重试 AppendEntries，直到跟随者确认写入。若跟随者日志与领导者发生冲突，跟随者会删除冲突后缀并回退匹配点，直到找到共同前缀。</p><p>线性一致性读操作不能简单地依赖本地状态机，因为旧领导者可能在网络分区中仍认为自己有效。常见方案包括 ReadIndex 与 LeaseRead：前者通过一次多数派心跳确认领导权，后者依赖时钟假设来减少心跳开销。</p><p>性能优化方面，批量追加、流水线复制与异步落盘可以显著提升吞吐，但必须明确 fsync 语义与故障模型的取舍。对于生产集群，监控 commitIndex 推进延迟与快照耗时往往比阅读论文更能暴露真实瓶颈。</p>",
+        "excerpt": "日志复制是 Raft 保证状态机一致性的核心机制。",
+        "created_time": 1793707200,
+        "updated_time": 1795176000,
+        "voteup_count": 128,
+        "comment_count": 19,
+        "author": {
+          "id": "author_li",
+          "url_token": "li-dev",
+          "name": "李工",
+          "headline": "后端架构师",
+          "is_org": false
+        }
+      }
+    },
+    {
+      "type": "feed_advert",
+      "id": "feed_3",
+      "card_id": "ad_3003",
+      "ad_info": {
+        "ad_id": "ad_3003",
+        "creative_id": "c_1"
+      },
+      "promotion_extra": {
+        "promotion_type": "ad"
+      },
+      "target": {
+        "type": "answer",
+        "id": 3003,
+        "title": "家用净水器怎么选才不交智商税？",
+        "content": "<p>这款净水器采用 RO 反渗透技术，六层过滤……</p><p><a href=\"https://item.jd.com/1000123.html\">立即购买</a></p>",
+        "excerpt": "这款净水器采用 RO 反渗透技术",
+        "created_time": 1795867200,
+        "updated_time": 1796126400,
+        "voteup_count": 12,
+        "comment_count": 2,
+        "author": {
+          "id": "author_ad",
+          "url_token": "ad-shop",
+          "name": "某某旗舰店",
+          "headline": "好物推荐官",
+          "is_org": true
+        }
+      }
+    },
+    {
+      "type": "feed",
+      "id": "feed_4",
+      "card_id": "Q_9004_ans_4004",
+      "target": {
+        "type": "answer",
+        "id": 4004,
+        "title": "机械键盘轴体怎么选？2026 年键盘避坑指南",
+        "question": {
+          "id": 9004,
+          "title": "机械键盘轴体怎么选？",
+          "url": "https://www.zhihu.com/question/9004"
+        },
+        "content": "<p>先说结论：线性轴顺滑、段落轴有节奏感，手感主要由轴体、键帽与定位板共同决定。压力克数建议在 45gf 左右，长期打字更轻松。</p><p>如果你想直接抄作业，可以看看下面这款。</p><div data-draft-type=\"mcn-link-card\" data-mcn-id=\"999\"><a href=\"https://u.jd.com/abc123\">好物推荐：机械键盘</a></div>",
+        "excerpt": "机械键盘轴体怎么选？先说结论：线性轴顺滑、段落轴有节奏感。",
+        "created_time": 1791201600,
+        "updated_time": 1794139200,
+        "voteup_count": 88,
+        "comment_count": 14,
+        "author": {
+          "id": "author_mcn",
+          "url_token": "mcn-blog",
+          "name": "外设研究所",
+          "headline": "数码测评作者",
+          "is_org": false
+        }
+      }
+    },
+    {
+      "type": "feed",
+      "id": "feed_5",
+      "card_id": "Q_9005_ans_5005",
+      "target": {
+        "type": "answer",
+        "id": 5005,
+        "title": "我在古代开医馆的那些年",
+        "question": {
+          "id": 9005,
+          "title": "有哪些让人一口气读完的盐选故事？",
+          "url": "https://www.zhihu.com/question/9005"
+        },
+        "content": "<p>穿越到大乾朝的第一天，我就被当成了江湖郎中。药铺掌柜递来一张泛黄药方，上面的字迹却是我熟悉的简体字……</p>",
+        "excerpt": "穿越到大乾朝的第一天，我就被当成了江湖郎中。",
+        "paid_info": {
+          "type": "paid",
+          "is_paid": true
+        },
+        "is_labeled": true,
+        "label_info": {
+          "text": "盐选专栏",
+          "type": "yanxuan"
+        },
+        "created_time": 1748779200,
+        "updated_time": 1748779200,
+        "voteup_count": 2300,
+        "comment_count": 180,
+        "author": {
+          "id": "author_yx",
+          "url_token": "yanxuan-story",
+          "name": "盐选故事君",
+          "headline": "盐选专栏作者",
+          "is_org": true
+        }
+      }
+    },
+    {
+      "type": "feed",
+      "id": "feed_6",
+      "card_id": "Q_9006_ans_6006",
+      "target": {
+        "type": "answer",
+        "id": 6006,
+        "title": "2021 年最新 React 前端环境搭建与配置教程",
+        "question": {
+          "id": 9006,
+          "title": "如何从零搭建 React 开发环境？",
+          "url": "https://www.zhihu.com/question/9006"
+        },
+        "content": "<p>本文介绍如何使用 Create React App 搭建 React 17 项目，并手动配置 Webpack 4 与 Babel 7。首先安装 Node.js 14，然后运行 npx create-react-app my-app。</p><p>如果遇到依赖报错，可以删除 node_modules 与 package-lock.json 后重新安装。最后在 package.json 中配置代理即可连接后端接口。</p>",
+        "excerpt": "本文介绍如何使用 Create React App 搭建 React 17 项目。",
+        "created_time": 1615809600,
+        "updated_time": 1624190400,
+        "voteup_count": 5600,
+        "comment_count": 320,
+        "thanks_count": 900,
+        "author": {
+          "id": "author_old",
+          "url_token": "old-fe",
+          "name": "前端老张",
+          "headline": "前端开发者",
+          "is_org": false
+        }
+      }
+    },
+    {
+      "type": "feed",
+      "id": "feed_7",
+      "card_id": "Q_9007_ans_7007",
+      "target": {
+        "type": "answer",
+        "id": 7007,
+        "title": "高性价比机械键盘选购攻略（避坑指南）",
+        "question": {
+          "id": 9007,
+          "title": "有哪些高性价比的机械键盘值得买？",
+          "url": "https://www.zhihu.com/question/9007"
+        },
+        "content": "<p>轴体、键帽、配列和延迟是挑选键盘的四个核心维度。Gasket 结构能带来更柔和的手感与更均匀的声音表现，但也需要关注定位板的形变程度。</p><p>预算有限时，优先把预算花在轴体与键帽上，而不是花哨的灯效。购买前建议确认保修政策与热插拔支持。</p>",
+        "excerpt": "轴体、键帽、配列和延迟是挑选键盘的四个核心维度。",
+        "created_time": 1589112000,
+        "updated_time": 1789905600,
+        "voteup_count": 1200,
+        "comment_count": 86,
+        "author": {
+          "id": "author_key",
+          "url_token": "key-master",
+          "name": "键圈老王",
+          "headline": "外设爱好者",
+          "is_org": false
+        }
+      }
+    },
+    {
+      "type": "feed",
+      "id": "feed_8",
+      "card_id": "Q_9008_ans_8008",
+      "target": {
+        "type": "answer",
+        "id": 8008,
+        "title": "线性代数中矩阵乘法的几何意义是什么？",
+        "question": {
+          "id": 9008,
+          "title": "线性代数中矩阵乘法的几何意义是什么？",
+          "url": "https://www.zhihu.com/question/9008"
+        },
+        "content": "<p>矩阵乘法本质上是在描述线性变换的复合。把一个列向量看作空间中的点，左乘矩阵 A 相当于对空间施加一次线性变换，再左乘 B 相当于在上一次变换的基础上继续变换。</p><p>因此 BA 的几何含义是先做 A 变换再做 B 变换。行列式则衡量该变换对面积或体积的缩放比例，行列式为零意味着空间被压缩到了更低维度，变换不可逆。</p>",
+        "excerpt": "矩阵乘法本质上是在描述线性变换的复合。",
+        "created_time": 1568116800,
+        "updated_time": 1568116800,
+        "voteup_count": 9800,
+        "comment_count": 410,
+        "thanks_count": 1600,
+        "author": {
+          "id": "author_math",
+          "url_token": "math-prof",
+          "name": "陈教授",
+          "headline": "数学系教授",
+          "is_org": false
+        }
+      }
+    },
+    {
+      "type": "feed",
+      "id": "feed_9",
+      "card_id": "Z_9009",
+      "target": {
+        "type": "zvideo",
+        "id": 9009,
+        "title": "十分钟看懂傅里叶变换的直觉",
+        "content": "",
+        "excerpt": "用动画直观解释傅里叶变换：任何周期信号都可以分解为不同频率正弦波的叠加，时域与频域只是观察同一事物的两个角度。",
+        "created_time": 1736683200,
+        "updated_time": 1736683200,
+        "voteup_count": 3400,
+        "comment_count": 120,
+        "author": {
+          "id": "author_video",
+          "url_token": "video-sci",
+          "name": "科普视觉",
+          "headline": "科普视频作者",
+          "is_org": false
+        }
+      }
+    },
+    {
+      "type": "feed",
+      "card_id": "broken_1",
+      "target": {
+        "type": "unknown",
+        "id": 9999
+      }
+    },
+    {
+      "card_id": "broken_2"
+    },
+    {
+      "type": "feed",
+      "id": "feed_12",
+      "card_id": "Q_9012_ans_12012",
+      "target": {
+        "type": "answer",
+        "id": 12012,
+        "title": "为什么天空是蓝色的？",
+        "question": {
+          "id": 9012,
+          "title": "为什么天空是蓝色的？",
+          "url": "https://www.zhihu.com/question/9012"
+        },
+        "content": "<p>天空之所以呈现蓝色，主要是因为瑞利散射：空气分子对短波长蓝光的散射强度远高于长波长红光，大约与波长的四次方成反比。</p><p>日落时阳光需要穿过更长的大气路径，蓝光在途中几乎被散射殆尽，只剩下红橙光到达我们的眼睛，因此晚霞呈现暖色。</p><p>如果你也想系统整理这些科普知识，关注公众号「物理笔记」回复「资料」领取完整思维导图，还可以在置顶评论领取配套讲义。</p>",
+        "excerpt": "天空之所以呈现蓝色，主要是因为瑞利散射。",
+        "created_time": 1712059200,
+        "updated_time": 1712059200,
+        "voteup_count": 760,
+        "comment_count": 45,
+        "author": {
+          "id": "author_stealth",
+          "url_token": "physics-note",
+          "name": "物理笔记君",
+          "headline": "科普作者",
+          "is_org": false
+        }
+      }
+    }
+  ],
+  "paging": {
+    "is_end": false,
+    "next": "https://www.zhihu.com/api/v3/feed/topstory/recommend?action=down&ad_interval=-1&after_id=123456&limit=6"
+  }
+}
