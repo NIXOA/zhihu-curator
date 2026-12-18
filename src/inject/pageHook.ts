@@ -55,7 +55,11 @@
   });
 
   function isRecommendUrl(url: string): boolean {
-    return typeof url === 'string' && /\/api\/v3\/feed\/topstory\/recommend(?:[?#/]|$)/.test(url);
+    if (typeof url !== 'string') return false;
+    return (
+      /\/api\/v3\/feed\/topstory\/recommend(?:[?#/]|$)/.test(url) ||
+      /\/api\/v4\/questions\/\d+\/(?:feeds|answers)(?:[?#/]|$)/.test(url)
+    );
   }
 
   function waitForCsReady(maxWaitMs: number): Promise<boolean> {

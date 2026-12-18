@@ -34,6 +34,10 @@ export const DISPLAY_TARGET = 6;
 export const SEEN_DEDUPE_DAYS = 7;
 export const FALLBACK_COUNT = 2;
 
+export function isQuestionFeedUrl(url?: string): boolean {
+  return typeof url === 'string' && /\/api\/v4\/questions\/\d+\/(?:feeds|answers)(?:[?#/]|$)/.test(url);
+}
+
 export interface PipelineStore {
   getSeenUids(uids: string[], sinceMs: number): Promise<Set<string>>;
   markSeen(items: SeenItem[]): Promise<void>;
@@ -50,8 +54,8 @@ export interface PipelineStore {
 }
 
 export interface PipelineSession {
-  pushReadyQueue(items: ReadyQueueItem[], limit?: number): Promise<ReadyQueueItem[]>;
-  popReadyQueue(count: number): Promise<ReadyQueueItem[]>;
+  pushReadyQueue(items: ReadyQueueItem[], limit?: number, now?: number): Promise<ReadyQueueItem[]>;
+  popReadyQueue(count: number, now?: number): Promise<ReadyQueueItem[]>;
   incrementSessionStats(delta: StatsDelta, now: number): Promise<unknown>;
   setLlmDegraded(degraded: boolean, reason: string | undefined, now: number): Promise<void>;
 }
@@ -111,8 +115,8 @@ export function createDbPipelineStore(): PipelineStore {
 
 export function createDefaultPipelineSession(): PipelineSession {
   return {
-    pushReadyQueue: (items, limit) => pushReadyQueue(items, limit),
-    popReadyQueue: (count) => popReadyQueue(count),
+    pushReadyQueue: (items, limit, now) => pushReadyQueue(items, limit, now),
+    popReadyQueue: (count, now) => popReadyQueue(count, now),
     incrementSessionStats: (delta, now) => incrementSessionStats(delta, now),
     setLlmDegraded: (degraded, reason, now) => setLlmDegraded(degraded, reason, now),
   };
@@ -183,8 +187,9 @@ export class Pipeline {
     await this.store.putAuthorProfile(updated);
   }
 
-  async processFeed(rawResponse: unknown, _url?: string): Promise<ProcessFeedResult> {
+  async processFeed(rawResponse: unknown, url?: string): Promise<ProcessFeedResult> {
     const now = this.nowFn();
+    const isQuestionFeed = isQuestionFeedUrl(url);
     const settings = await getSettings(now);
     const rawEntries = extractFeedEntries(rawResponse);
 
@@ -237,10 +242,12 @@ export class Pipeline {
     const authorList = await this.store.getAuthorProfiles(uniqueAuthorIds);
     const profiles = new Map<string, AuthorProfile>(authorList.map((p) => [p.authorId, p]));
 
-    const seenSet = await this.store.getSeenUids(
-      items.map((i) => i.uid),
-      now - SEEN_DEDUPE_DAYS * 86400 * 1000,
-    );
+    const seenSet = isQuestionFeed
+      ? new Set<string>()
+      : await this.store.getSeenUids(
+          items.map((i) => i.uid),
+          now - SEEN_DEDUPE_DAYS * 86400 * 1000,
+        );
     const batchSeen = new Set<string>(seenSet);
     const statusMap = new Map<string, AuthorProfile['status']>();
     for (const p of profiles.values()) statusMap.set(p.authorId, p.status);
@@ -336,6 +343,7 @@ export class Pipeline {
         settings,
         now,
         cache,
+        questionMode: isQuestionFeed,
       });
       llmDegraded = scored.degraded;
       llmDegradedReason = scored.degradedReason;
@@ -384,46 +392,54 @@ export class Pipeline {
     }
 
     // ---------- Fill target response, overflow buffer, fallback ----------
-    passedList.sort((a, b) => {
-      if (b.finalScore !== a.finalScore) return b.finalScore - a.finalScore;
-      return 0;
-    });
+    let selected: SelectedEntry[];
+    if (isQuestionFeed) {
+      // 问题详情页：保持原顺序返回全部通过回答，严禁读写首页 readyQueue 造成跨题串流
+      selected = [...passedList];
+    } else {
+      passedList.sort((a, b) => {
+        if (b.finalScore !== a.finalScore) return b.finalScore - a.finalScore;
+        return 0;
+      });
 
-    const selected: SelectedEntry[] = passedList.slice(0, DISPLAY_TARGET);
-    const overflow = passedList.slice(DISPLAY_TARGET);
-    if (overflow.length > 0) {
-      await this.session.pushReadyQueue(
-        overflow.map((e) => ({
-          uid: e.uid,
-          decision: e.decision,
-          rawEntry: e.rawEntry,
-          queuedAt: now,
-        })),
-      );
-    }
+      selected = passedList.slice(0, DISPLAY_TARGET);
+      const overflow = passedList.slice(DISPLAY_TARGET);
+      if (overflow.length > 0) {
+        await this.session.pushReadyQueue(
+          overflow.map((e) => ({
+            uid: e.uid,
+            decision: e.decision,
+            rawEntry: e.rawEntry,
+            queuedAt: now,
+          })),
+          undefined,
+          now,
+        );
+      }
 
-    if (selected.length < DISPLAY_TARGET) {
-      let need = DISPLAY_TARGET - selected.length;
-      const positioned = new Set(selected.map((s) => s.uid));
-      let guard = 0;
-      while (need > 0 && guard < 4) {
-        guard += 1;
-        const popped = await this.session.popReadyQueue(need);
-        if (popped.length === 0) break;
-        for (const q of popped) {
-          if (positioned.has(q.uid)) continue;
-          positioned.add(q.uid);
-          selected.push({
-            uid: q.uid,
-            rawEntry: q.rawEntry,
-            decision: q.decision,
-            finalScore: q.decision.finalScore,
-          });
-          allDecisions[q.uid] = q.decision;
-          need -= 1;
-          if (need <= 0) break;
+      if (selected.length < DISPLAY_TARGET) {
+        let need = DISPLAY_TARGET - selected.length;
+        const positioned = new Set(selected.map((s) => s.uid));
+        let guard = 0;
+        while (need > 0 && guard < 4) {
+          guard += 1;
+          const popped = await this.session.popReadyQueue(need, now);
+          if (popped.length === 0) break;
+          for (const q of popped) {
+            if (positioned.has(q.uid)) continue;
+            positioned.add(q.uid);
+            selected.push({
+              uid: q.uid,
+              rawEntry: q.rawEntry,
+              decision: q.decision,
+              finalScore: q.decision.finalScore,
+            });
+            allDecisions[q.uid] = q.decision;
+            need -= 1;
+            if (need <= 0) break;
+          }
+          if (popped.length < need) break;
         }
-        if (popped.length < need) break;
       }
     }
 
@@ -439,7 +455,7 @@ export class Pipeline {
         }
         return b.item.stats.voteupCount - a.item.stats.voteupCount;
       });
-      const picks = sortedBlocked.slice(0, FALLBACK_COUNT);
+      const picks = sortedBlocked.slice(0, isQuestionFeed ? 1 : FALLBACK_COUNT);
       for (const pick of picks) {
         fallbackUsed = true;
         fallbackUids.add(pick.item.uid);
@@ -467,7 +483,7 @@ export class Pipeline {
     }
 
     const displayed = selected;
-    if (displayed.length > 0) {
+    if (!isQuestionFeed && displayed.length > 0) {
       await this.store.markSeen(displayed.map((d) => ({ uid: d.uid, seenAt: now })));
     }
 

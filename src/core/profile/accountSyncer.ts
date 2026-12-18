@@ -67,7 +67,9 @@ export const defaultZhihuFetcher: ZhihuFetcher = async (url: string) => {
 };
 
 function absUrl(path: string): string {
-  if (/^https?:\/\//i.test(path)) return path;
+  if (/^https?:\/\//i.test(path)) {
+    return path.replace(/^http:\/\/((?:www|api)\.zhihu\.com)/i, 'https://$1');
+  }
   return `${ZHIHU_ORIGIN}${path.startsWith('/') ? '' : '/'}${path}`;
 }
 
@@ -288,7 +290,7 @@ export async function syncZhihuAccount(opts: AccountSyncOptions = {}): Promise<{
   const startNow = nowFn();
   const progress = (p: Partial<AccountSyncProgress>) =>
     emitProgress(opts, {
-      running: true,
+      running: p.running ?? true,
       stage: p.stage || 'init',
       current: p.current ?? 0,
       total: p.total ?? 0,
@@ -313,18 +315,45 @@ export async function syncZhihuAccount(opts: AccountSyncOptions = {}): Promise<{
       source: 'api',
     };
 
-    // ---- 收藏夹列表 ----
+    // ---- 收藏夹列表（知乎线上为 /api/v4/members/{token}/favlists，404 时依次降级 self/favlists 与 collections） ----
     await progress({ stage: 'collections', current: 0, total: 0, message: '正在拉取收藏夹列表…' });
     const collectionList: Array<{ id: string; title: string }> = [];
-    let collectionsUrl: string | null = `/api/v4/members/${encodeURIComponent(urlToken)}/collections?offset=0&limit=20`;
+    const seenCollectionIds = new Set<string>();
+    const favlistCandidates = [
+      `/api/v4/members/${encodeURIComponent(urlToken)}/favlists?offset=0&limit=20`,
+      '/api/v4/members/self/favlists?offset=0&limit=20',
+      `/api/v4/members/${encodeURIComponent(urlToken)}/collections?offset=0&limit=20`,
+    ];
+    let collectionsUrl: string | null = favlistCandidates[0];
     let collectionPages = 0;
     while (collectionsUrl && collectionPages < 5) {
-      const page = await fetchJson(collectionsUrl, opts, requestSlot);
+      let page: any;
+      if (collectionPages === 0) {
+        let lastErr: unknown;
+        for (const candidateUrl of favlistCandidates) {
+          try {
+            page = await fetchJson(candidateUrl, opts, requestSlot);
+            lastErr = null;
+            break;
+          } catch (e) {
+            lastErr = e;
+            if (!(e instanceof SyncAbortError && /HTTP 404/.test(e.message))) {
+              throw e;
+            }
+          }
+        }
+        if (lastErr) throw lastErr;
+      } else {
+        page = await fetchJson(collectionsUrl, opts, requestSlot);
+      }
       const rows = Array.isArray(page?.data) ? page.data : [];
       for (const row of rows) {
         const id = String(row?.id || '');
         const title = String(row?.title || '未命名收藏夹');
-        if (id) collectionList.push({ id, title });
+        if (id && !seenCollectionIds.has(id)) {
+          seenCollectionIds.add(id);
+          collectionList.push({ id, title });
+        }
       }
       collectionPages += 1;
       const paging = extractPaging(page);
@@ -356,13 +385,15 @@ export async function syncZhihuAccount(opts: AccountSyncOptions = {}): Promise<{
         );
         const rows = extractCollectionItems(page);
         if (!rows.length) break;
+        let added = 0;
         for (const row of rows) {
           if (items.length >= hardLimit) break;
           const title = extractTitleFromActivity(row);
           if (!title) continue;
           items.push({ title, author: extractAuthorFromActivity(row) || undefined });
+          added += 1;
         }
-        collected += Math.min(rows.length, hardLimit);
+        collected += added;
         offset += rows.length;
         pages += 1;
         const paging = extractPaging(page);
@@ -377,23 +408,21 @@ export async function syncZhihuAccount(opts: AccountSyncOptions = {}): Promise<{
       });
     }
 
-    // ---- 点赞 / 近期赞同动态 ----
+    // ---- 点赞 / 近期赞同动态（优先 /api/v3/moments/{token}/activities 并沿 paging.next 游标翻页） ----
     await progress({ stage: 'votes', current: 0, total: maxVotes, message: '正在拉取近期赞同记录…' });
+    let votesUrl: string | null = `/api/v3/moments/${encodeURIComponent(urlToken)}/activities?limit=20&desktop=true`;
     let voteOffset = 0;
     let votePages = 0;
-    while (samples.votes.length < maxVotes && votePages < 10) {
+    let usingLegacyV4Activities = false;
+    while (votesUrl && samples.votes.length < maxVotes && votePages < 10) {
       let page: any;
       try {
-        page = await fetchJson(
-          `/api/v4/members/${encodeURIComponent(urlToken)}/activities?offset=${voteOffset}&limit=20`,
-          opts,
-          requestSlot,
-        );
+        page = await fetchJson(votesUrl, opts, requestSlot);
       } catch (e) {
-        if (e instanceof SyncAbortError && /HTTP 404/.test(e.message)) {
-          // Fallback to v3 endpoint shape
+        if (votePages === 0 && !usingLegacyV4Activities && e instanceof SyncAbortError && /HTTP 404/.test(e.message)) {
+          usingLegacyV4Activities = true;
           page = await fetchJson(
-            `/api/v3/members/${encodeURIComponent(urlToken)}/activities?limit=20&offset=${voteOffset}`,
+            `/api/v4/members/${encodeURIComponent(urlToken)}/activities?offset=0&limit=20`,
             opts,
             requestSlot,
           );
@@ -415,7 +444,14 @@ export async function syncZhihuAccount(opts: AccountSyncOptions = {}): Promise<{
       voteOffset += rows.length;
       votePages += 1;
       const paging = extractPaging(page);
-      if (paging.isEnd || rows.length < 20) break;
+      if (paging.isEnd) break;
+      if (paging.next) {
+        votesUrl = paging.next;
+      } else if (usingLegacyV4Activities && rows.length >= 20) {
+        votesUrl = `/api/v4/members/${encodeURIComponent(urlToken)}/activities?offset=${voteOffset}&limit=20`;
+      } else {
+        break;
+      }
       await progress({
         stage: 'votes',
         current: samples.votes.length,

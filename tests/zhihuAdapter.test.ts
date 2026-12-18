@@ -170,6 +170,79 @@ describe('zhihuAdapter', () => {
     const react = normalizeFeedEntry(fixtureEntries().find((e) => e.target?.id === 6006));
     expect((NOW_SEC - react.timestamps.updatedTime) / (30 * 86400)).toBeGreaterThan(60);
   });
+
+  it('普通回答带 is_labeled=true 且正文提及“付费/专栏/故事”不被误杀为盐选', () => {
+    const normalLabeled = normalizeFeedEntry({
+      type: 'feed',
+      target: {
+        type: 'answer',
+        id: '2115923699757073030',
+        is_labeled: true,
+        url: 'https://api.zhihu.com/answers/2115923699757073030',
+        question: {
+          id: '2115900000000000000',
+          title: '如何评价 2026 年新发布的开源模型？',
+          url: 'https://api.zhihu.com/questions/2115900000000000000',
+        },
+        content: '<p>这款模型在免费与付费 API 场景下都很强，写技术专栏和长篇故事都不错。</p>',
+        author: { id: 'u1', url_token: 'agi-coming', name: 'AGI-Coming' },
+      },
+    });
+    expect(normalLabeled.flags.isPaidOrYanxuan).toBe(false);
+    expect(normalLabeled.url).toBe('https://www.zhihu.com/question/2115900000000000000/answer/2115923699757073030');
+  });
+
+  it('api.zhihu.com 接口 URL 自动转换为可点击网页 URL', () => {
+    const art = normalizeFeedEntry({
+      type: 'feed',
+      target: {
+        type: 'article',
+        id: '2043759620297118710',
+        title: '测试专栏文章',
+        url: 'https://api.zhihu.com/articles/2043759620297118710',
+        content: '<p>正文内容</p>',
+      },
+    });
+    expect(art.url).toBe('https://zhuanlan.zhihu.com/p/2043759620297118710');
+
+    const ansNoQid = normalizeFeedEntry({
+      type: 'feed',
+      target: {
+        type: 'answer',
+        id: '987654',
+        url: 'https://api.zhihu.com/answers/987654',
+        content: '<p>正文</p>',
+      },
+    });
+    expect(ansNoQid.url).toBe('https://www.zhihu.com/answer/987654');
+  });
+
+  it('feed_advert 从 ad_json 提取标题与品牌，缺失时不污染匿名作者', () => {
+    const withAdJson = normalizeFeedEntry({
+      type: 'feed_advert',
+      id: 'AD_134652_17976111053470',
+      ad_json: JSON.stringify({
+        ad: {
+          brand: { name: '某品牌官方' },
+          creatives: [{ title: '新品限时优惠', landing_url: 'https://example.com/promo' }],
+        },
+      }),
+    });
+    expect(withAdJson.type).toBe('ad');
+    expect(withAdJson.title).toBe('新品限时优惠');
+    expect(withAdJson.author.name).toBe('某品牌官方');
+    expect(withAdJson.author.id.startsWith('ad_brand_')).toBe(true);
+    expect(withAdJson.url).toBe('https://example.com/promo');
+
+    const bareAd = normalizeFeedEntry({
+      type: 'feed_advert',
+      id: 'AD_99999_17976111053470',
+    });
+    expect(bareAd.type).toBe('ad');
+    expect(bareAd.title).toBe('知乎商业推广');
+    expect(bareAd.author.name).toBe('广告推广');
+    expect(bareAd.author.id.startsWith('ad_brand_')).toBe(true);
+  });
 });
 
 function entriesOf(id: number) {

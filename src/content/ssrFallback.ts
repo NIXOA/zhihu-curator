@@ -40,11 +40,15 @@ export function extractDomCard(cardEl: Element): Record<string, unknown> | null 
   if (!zop || zop.itemId === undefined) return null;
   const type = (zop.type || 'answer').toLowerCase();
 
+  const questionHeaderTitle =
+    typeof document !== 'undefined'
+      ? document.querySelector('h1.QuestionHeader-title')?.textContent
+      : '';
   const titleEl =
     contentEl.querySelector('.ContentItem-title') ||
     cardEl.querySelector('.ContentItem-title') ||
     cardEl.querySelector('h2');
-  const title = firstNonEmpty(titleEl?.textContent, zop.title, '无标题');
+  const title = firstNonEmpty(titleEl?.textContent, zop.title, questionHeaderTitle, '无标题');
 
   const richEl =
     contentEl.querySelector('.RichContent-inner') ||
@@ -91,10 +95,23 @@ export function extractDomCard(cardEl: Element): Record<string, unknown> | null 
     if (dt) published = dt;
   }
 
-  const metaUrl = (cardEl.querySelector('meta[itemprop="url"]') as HTMLMetaElement | null)?.content || '';
+  const directMetaUrl =
+    (contentEl.querySelector(':scope > meta[itemprop="url"]') as HTMLMetaElement | null)?.content || '';
+  const fallbackMetaUrl =
+    (cardEl.querySelector('meta[itemprop="url"]') as HTMLMetaElement | null)?.content || '';
+  const safeMetaUrl =
+    directMetaUrl && !/\/people\//.test(directMetaUrl)
+      ? directMetaUrl
+      : fallbackMetaUrl && !/\/people\//.test(fallbackMetaUrl)
+        ? fallbackMetaUrl
+        : '';
   const linkEl = contentEl.querySelector('a.ContentItem-title, a[href*="/answer/"], a[href*="zhuanlan.zhihu.com/p/"]') as HTMLAnchorElement | null;
   const linkUrl = linkEl?.getAttribute('href') || '';
-  let url = metaUrl || linkUrl;
+  let url = safeMetaUrl || linkUrl;
+  if (!url && type === 'answer' && typeof location !== 'undefined') {
+    const qMatch = location.pathname.match(/\/question\/(\d+)/);
+    if (qMatch) url = `https://www.zhihu.com/question/${qMatch[1]}/answer/${zop.itemId}`;
+  }
   if (url && url.startsWith('/')) url = `https://www.zhihu.com${url}`;
 
   const rawEntry: Record<string, unknown> = {
@@ -126,14 +143,37 @@ export function extractDomCard(cardEl: Element): Record<string, unknown> | null 
 const processedUids = new Set<string>();
 
 function hideCardElement(cardEl: Element): void {
-  const topstory = cardEl.closest('.TopstoryItem') || cardEl;
-  (topstory as HTMLElement).style.setProperty('display', 'none', 'important');
-  topstory.setAttribute('data-zc-hidden', '1');
+  const container =
+    cardEl.closest('.TopstoryItem') ||
+    cardEl.closest('.List-item') ||
+    cardEl.closest('.QuestionAnswer-content') ||
+    cardEl;
+  (container as HTMLElement).style.setProperty('display', 'none', 'important');
+  container.setAttribute('data-zc-hidden', '1');
 }
 
-/** 首屏 SSR DOM 兜底扫描：提取 data-zop，交由后台执行 L1 过滤并隐藏被拦卡片 */
+function querySsrCards(): Element[] {
+  const topstory = Array.from(document.querySelectorAll('.TopstoryItem'));
+  if (topstory.length > 0) return topstory;
+  if (typeof location !== 'undefined' && /^\/question\/\d+/.test(location.pathname)) {
+    const candidates = Array.from(
+      document.querySelectorAll('.List-item, .QuestionAnswer-content'),
+    );
+    return candidates.filter((el) => {
+      // 仅扫描包含回答实体 data-zop 的容器，排除评论项与嵌套重复
+      if (el.matches('.List-item') && el.closest('.QuestionAnswer-content')) return false;
+      const contentEl = el.querySelector('.AnswerItem[data-zop], .ContentItem[data-zop]');
+      if (!contentEl) return false;
+      const zop = parseDataZop(contentEl);
+      return Boolean(zop && zop.itemId !== undefined);
+    });
+  }
+  return [];
+}
+
+/** 首屏 SSR DOM 兜底扫描：提取 data-zop，交由后台执行 L1 过滤并隐藏被拦卡片（支持首页与问题详情页） */
 export async function runSsrFallback(): Promise<{ decisions: DecisionMap; hidden: number }> {
-  const cards = Array.from(document.querySelectorAll('.TopstoryItem'));
+  const cards = querySsrCards();
   const entries: Array<Record<string, unknown>> = [];
   const cardByUid = new Map<string, Element>();
 

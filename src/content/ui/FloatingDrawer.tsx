@@ -73,6 +73,21 @@ function formatTime(unixSeconds?: number): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
 
+function isClickableWebUrl(url?: string): boolean {
+  if (!url) return false;
+  return /^https?:\/\//i.test(url) && !/^https?:\/\/api\.zhihu\.com\//i.test(url);
+}
+
+function canBlockAuthor(log: FilteredLog): boolean {
+  if (log.category === 'AD_EXPLICIT') return false;
+  if (!log.authorId) return false;
+  if (log.authorId.startsWith('ad_brand_')) return false;
+  if (!log.authorUrlToken && (log.authorName === '匿名用户' || log.authorName === '广告推广' || log.authorId === 'author_1bkr8y8')) {
+    return false;
+  }
+  return true;
+}
+
 async function sendMessage<T = any>(msg: Record<string, unknown>): Promise<T | null> {
   try {
     if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return null;
@@ -323,7 +338,7 @@ export function FloatingDrawer(): React.ReactElement {
               </div>
               <h2 className="mt-1 text-lg font-bold tracking-tight">拦截回收站</h2>
               <p className="mt-0.5 text-xs text-indigo-100/85">
-                已拦 {effectiveStats.total} 条 · 放行 {sessionStats?.totalPassed ?? todayStats?.totalPassed ?? 0} 条
+                今日已拦 {effectiveStats.total} 条 · 放行 {sessionStats?.totalPassed ?? todayStats?.totalPassed ?? 0} 条 · 记录 {logs.length} 条
               </p>
             </div>
             <div className="flex items-center gap-1.5">
@@ -408,6 +423,8 @@ export function FloatingDrawer(): React.ReactElement {
                 const busy = busyUid === log.uid;
                 const createdLabel = formatTime(log.createdAt);
                 const updatedLabel = formatTime(log.updatedAt);
+                const clickable = isClickableWebUrl(log.url);
+                const allowBlockAuthor = canBlockAuthor(log);
                 return (
                   <article
                     key={log.uid}
@@ -415,15 +432,24 @@ export function FloatingDrawer(): React.ReactElement {
                     className="group rounded-xl border border-slate-200/80 bg-white p-3.5 shadow-sm transition hover:border-indigo-200 hover:shadow-md dark:border-slate-700/70 dark:bg-slate-900 dark:hover:border-indigo-500/40"
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <a
-                        href={log.url || '#'}
-                        target="_blank"
-                        rel="noreferrer noopener"
-                        className="line-clamp-2 text-[13.5px] font-semibold leading-snug text-slate-800 transition hover:text-indigo-600 dark:text-slate-100 dark:hover:text-indigo-300"
-                        title={log.title}
-                      >
-                        {log.title || '无标题'}
-                      </a>
+                      {clickable ? (
+                        <a
+                          href={log.url}
+                          target="_blank"
+                          rel="noreferrer noopener"
+                          className="line-clamp-2 text-[13.5px] font-semibold leading-snug text-slate-800 transition hover:text-indigo-600 dark:text-slate-100 dark:hover:text-indigo-300"
+                          title={log.title}
+                        >
+                          {log.title || '无标题'}
+                        </a>
+                      ) : (
+                        <span
+                          className="line-clamp-2 text-[13.5px] font-semibold leading-snug text-slate-800 dark:text-slate-100"
+                          title={log.title}
+                        >
+                          {log.title || '知乎商业推广'}
+                        </span>
+                      )}
                       <span
                         className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
                           CATEGORY_STYLE[log.category] || CATEGORY_STYLE.LOW_QUALITY
@@ -464,15 +490,17 @@ export function FloatingDrawer(): React.ReactElement {
                       >
                         误杀放行
                       </button>
-                      <button
-                        type="button"
-                        data-zc-action="block-author"
-                        disabled={busy}
-                        onClick={() => void handleBlockAuthor(log)}
-                        className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300 dark:hover:bg-rose-500/20"
-                      >
-                        永久拉黑作者
-                      </button>
+                      {allowBlockAuthor && (
+                        <button
+                          type="button"
+                          data-zc-action="block-author"
+                          disabled={busy}
+                          onClick={() => void handleBlockAuthor(log)}
+                          className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300 dark:hover:bg-rose-500/20"
+                        >
+                          永久拉黑作者
+                        </button>
+                      )}
                     </div>
                   </article>
                 );

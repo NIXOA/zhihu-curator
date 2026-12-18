@@ -553,6 +553,15 @@ async function handleMessage(msg: any, sender: chrome.runtime.MessageSender): Pr
     }
 
     case 'BLACKLIST_AUTHOR': {
+      const rawId = String(payload.authorId || payload.urlToken || '').trim();
+      const rawName = String(payload.name || '').trim();
+      if (
+        !rawId ||
+        rawId.startsWith('ad_brand_') ||
+        (!payload.urlToken && (rawId === 'author_1bkr8y8' || rawName === '匿名用户' || rawName === '广告推广'))
+      ) {
+        return fail('无法拉黑匿名或无实体账号的推广条目');
+      }
       const now = Date.now();
       const profile = await getOrCreateAuthor(payload, now);
       const next = blacklistAuthorProfile(

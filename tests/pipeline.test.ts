@@ -6,7 +6,7 @@ import {
 } from '../src/core/pipeline';
 import { evaluateTimeDecay } from '../src/core/filter/timeDecay';
 import { scoreCandidates, computeFinalScore, type ScoredCandidate } from '../src/core/llm/scorer';
-import type { LlmClient } from '../src/core/llm/client';
+import { LlmClient } from '../src/core/llm/client';
 import type { FeedItem, FilteredLog, LlmItemScore } from '../src/types/feed';
 import type { AuthorProfile } from '../src/types/settings';
 import { createDefaultSettings, _resetMemorySettingsStore, saveSettings } from '../src/storage/settingsStore';
@@ -175,7 +175,7 @@ describe('推荐管线 Pipeline', () => {
     }
 
     // 溢出 1 条进入 readyQueue（共 7 条通过）
-    const queue = await getReadyQueue();
+    const queue = await getReadyQueue(NOW);
     expect(queue).toHaveLength(1);
     expect(queue[0].decision.passed).toBe(true);
 
@@ -246,7 +246,7 @@ describe('推荐管线 Pipeline', () => {
     expect(first.passedCount).toBe(6);
     expect(first.blockedCount).toBe(0);
 
-    const queue = await getReadyQueue();
+    const queue = await getReadyQueue(NOW);
     expect(queue).toHaveLength(2);
     expect(queue[0].decision.finalScore).toBeGreaterThanOrEqual(queue[1].decision.finalScore);
 
@@ -263,7 +263,7 @@ describe('推荐管线 Pipeline', () => {
     expect(secondResp.data).toHaveLength(3); // 1 新通过 + 2 队列补量
     expect(second.passedCount).toBe(3);
     expect(second.fallbackUsed).toBe(false);
-    expect(await getReadyQueue()).toHaveLength(0);
+    expect(await getReadyQueue(NOW)).toHaveLength(0);
     const secondUids = secondResp.data.map((e: any) => `answer_${e.target.id}`);
     expect(secondUids).toContain('answer_201');
     expect(secondUids).toContain(queue[0].uid);
@@ -639,5 +639,110 @@ describe('推荐管线 Pipeline', () => {
     await saveSettings({ rules: { ...base.rules, enableSsrFallback: false } }, NOW);
     const disabled = await pipeline.processSsrEntries([fixtureEntryByTargetId(4004)]);
     expect(disabled.decisions).toEqual({});
+  });
+
+  it('问题详情页回答流：执行 L1/L2 过滤，跳过已读去重且不读写首页 readyQueue', async () => {
+    _resetMemorySessionState();
+    const store = new MemoryStore();
+    // 预先把 answer_1001 标记为首页已读，并向首页 readyQueue 放一条无关内容
+    store.seen.set('answer_1001', NOW - DAY * 1000);
+    await pushReadyQueue([
+      {
+        uid: 'answer_home_only',
+        decision: {
+          uid: 'answer_home_only',
+          passed: true,
+          finalScore: 95,
+          badges: [],
+          meta: { title: '首页缓冲内容' },
+        },
+        rawEntry: { type: 'feed', target: { type: 'answer', id: 88888, title: '首页缓冲内容' } },
+        queuedAt: NOW,
+      },
+    ]);
+
+    const pipeline = new Pipeline({ store, now: NOW });
+    const raw = {
+      data: [
+        fixtureEntryByTargetId(1001), // 首页已读，但在问题页不能被去重误杀
+        fixtureEntryByTargetId(4004), // MCN 好物卡片，应拦截
+        fixtureEntryByTargetId(5005), // 盐选，应拦截
+      ],
+    };
+    const result = await pipeline.processFeed(
+      raw,
+      'https://www.zhihu.com/api/v4/questions/557238947/feeds?limit=5&offset=0',
+    );
+    const resp = result.response as any;
+    // 只返回本问题的通过回答，绝不混入首页 readyQueue 的 answer_home_only
+    expect(resp.data).toHaveLength(1);
+    expect(resp.data[0].target.id).toBe(1001);
+    expect(result.blockedCount).toBe(2);
+    expect(result.decisions['answer_4004'].category).toBe('AD_COMMERCE_CARD');
+    expect(result.decisions['answer_5005'].category).toBe('YANXUAN_PAID');
+    // 首页 readyQueue 保持原样未被消费
+    const remaining = await getReadyQueue();
+    expect(remaining.map((q) => q.uid)).toEqual(['answer_home_only']);
+  });
+
+  it('问题详情页 L3 精排：拦截隐性软广，但豁免跨界高质回答的首页兴趣阈值', async () => {
+    await enableLlm();
+    const store = new MemoryStore();
+    const client = new LlmClient({
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: 'sk-test',
+      model: 'mock-model',
+      fetchImpl: vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  results: [
+                    {
+                      uid: 'answer_1001',
+                      relevanceScore: 2.0, // 与首页兴趣档案无关，但回答质量高
+                      qualityScore: 8.5,
+                      isStealthAd: false,
+                      isOutdatedTutorial: false,
+                      isLowValueEmotion: false,
+                      tags: ['深度'],
+                      reason: '回答扎实，信息密度高',
+                    },
+                    {
+                      uid: 'answer_8008',
+                      relevanceScore: 8.0,
+                      qualityScore: 6.0,
+                      isStealthAd: true,
+                      isOutdatedTutorial: false,
+                      isLowValueEmotion: false,
+                      tags: ['软广'],
+                      reason: '隐性带货推广',
+                    },
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+      })) as unknown as typeof fetch,
+    });
+
+    const pipeline = new Pipeline({ store, llmClient: client, now: NOW });
+    const raw = {
+      data: [fixtureEntryByTargetId(1001), fixtureEntryByTargetId(8008)],
+    };
+    const result = await pipeline.processFeed(
+      raw,
+      'https://www.zhihu.com/api/v4/questions/557238947/feeds?limit=5&offset=0',
+    );
+    const resp = result.response as any;
+    expect(resp.data).toHaveLength(1);
+    expect(resp.data[0].target.id).toBe(1001);
+    expect(result.decisions['answer_1001'].passed).toBe(true);
+    expect(result.decisions['answer_8008'].passed).toBe(false);
+    expect(result.decisions['answer_8008'].category).toBe('AD_STEALTH');
   });
 });

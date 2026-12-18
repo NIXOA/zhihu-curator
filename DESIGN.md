@@ -207,9 +207,9 @@ export interface FilterDecision {
 | **首页推荐流拦截** | `/api/v3/feed/topstory/recommend`（兼容 `fetch` / `XHR`） | 拦截响应 `{ data: Entry[], paging: { next, is_end } }` |
 | **DOM 卡片精准绑定** | `.ContentItem[data-zop]` 与 `meta[itemprop="url"]` | 从 `data-zop` 解析 `itemId` 与 `type` 拼出 `uid`（如 `answer_123456`），与 `FilterDecision` 精准映射，不依赖 DOM 顺序 |
 | **当前用户信息** | `/api/v4/me` | 获取 `url_token`、`name`，作为同步收藏/点赞/关注的入口 |
-| **收藏夹列表** | `/api/v4/members/{url_token}/collections` | 获取用户所有收藏夹 ID 与标题（最高纯度正样本） |
+| **收藏夹列表** | `/api/v4/members/{url_token}/favlists` | 获取用户所有收藏夹 ID 与标题（最高纯度正样本；404 时降级 `self/favlists`） |
 | **收藏夹明细** | `/api/v4/collections/{id}/items` | 限频拉取收藏夹内的高质量回答与专栏文章 |
-| **点赞与近期动态** | `/api/v4/members/{url_token}/activities` | 提取 `verb === 'ANSWER_VOTE_UP'` / `MEMBER_VOTEUP_ARTICLE` |
+| **点赞与近期动态** | `/api/v3/moments/{url_token}/activities?desktop=true` | 提取 `verb` 含 `VOTE` 的赞同回答/文章（按 `paging.next` 游标翻页） |
 | **关注答主列表** | `/api/v4/members/{url_token}/followees` | 构建优质答主白名单（V2 可进一步拉取动态做二度召回） |
 | **不感兴趣反哺（V2 可选）** | 知乎原生负反馈操作 | 默认关闭；开启后严格限频（≥ 3 秒/次），可用于间接净化手机 App 推荐流 |
 

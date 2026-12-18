@@ -458,6 +458,8 @@ function LlmPanel({
           <label className="block md:col-span-2">
             <span className="mb-1.5 block text-xs font-semibold text-slate-600">Base URL</span>
             <input
+              id="zc-llm-base-url"
+              name="llmBaseUrl"
               type="text"
               data-testid="llm-base-url"
               value={llm.baseUrl}
@@ -470,6 +472,8 @@ function LlmPanel({
             <span className="mb-1.5 block text-xs font-semibold text-slate-600">API Key</span>
             <div className="relative">
               <input
+                id="zc-llm-api-key"
+                name="llmApiKey"
                 type={showKey ? 'text' : 'password'}
                 data-testid="llm-api-key"
                 value={secrets.llmApiKey}
@@ -490,6 +494,8 @@ function LlmPanel({
           <label className="block">
             <span className="mb-1.5 block text-xs font-semibold text-slate-600">Model</span>
             <input
+              id="zc-llm-model"
+              name="llmModel"
               type="text"
               data-testid="llm-model"
               value={llm.model}

@@ -26,6 +26,8 @@ export interface ScorerOptions {
   now?: number;
   cache?: LlmCacheLike;
   batchSize?: number;
+  /** 问题详情页模式：保留软广/过时/情绪水贴拦截，但豁免基于首页兴趣匹配度的 minScore 误杀 */
+  questionMode?: boolean;
 }
 
 export interface ScoreResult {
@@ -320,7 +322,7 @@ export async function scoreCandidates(
       });
       continue;
     }
-    if (finalScore < minScore) {
+    if (!opts.questionMode && finalScore < minScore) {
       decisionByUid.set(cand.item.uid, {
         ...baseDecision(cand.item),
         passed: false,
@@ -328,6 +330,19 @@ export async function scoreCandidates(
         stage: 'L3_LLM',
         category: 'LOW_QUALITY',
         reason: `综合分 ${finalScore.toFixed(1)} 低于最低分阈值 ${minScore}`,
+        badges: [],
+        llmScore,
+      });
+      continue;
+    }
+    if (opts.questionMode && llmScore.qualityScore < 4) {
+      decisionByUid.set(cand.item.uid, {
+        ...baseDecision(cand.item),
+        passed: false,
+        finalScore,
+        stage: 'L3_LLM',
+        category: 'LOW_QUALITY',
+        reason: `回答质量分 ${llmScore.qualityScore.toFixed(1)} 过低`,
         badges: [],
         llmScore,
       });

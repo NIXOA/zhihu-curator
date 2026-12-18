@@ -255,9 +255,21 @@ function enhanceCard(card: Element): void {
   }
 }
 
+function queryTargetCards(): Element[] {
+  const topstory = Array.from(document.querySelectorAll('.TopstoryItem'));
+  if (topstory.length > 0) return topstory;
+  if (typeof location !== 'undefined' && /^\/question\/\d+/.test(location.pathname)) {
+    return Array.from(document.querySelectorAll('.List-item, .QuestionAnswer-content')).filter((el) => {
+      if (el.matches('.List-item') && el.closest('.QuestionAnswer-content')) return false;
+      return Boolean(el.querySelector('.AnswerItem[data-zop], .ContentItem[data-zop]'));
+    });
+  }
+  return [];
+}
+
 export function enhanceAllCards(): void {
-  const cards = document.querySelectorAll('.TopstoryItem');
-  for (const card of Array.from(cards)) {
+  const cards = queryTargetCards();
+  for (const card of cards) {
     try {
       enhanceCard(card);
     } catch {

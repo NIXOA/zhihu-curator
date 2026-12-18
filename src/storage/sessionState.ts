@@ -127,6 +127,8 @@ function getSessionArea(): StorageAreaLike | null {
 
 // In-memory fallback (Node tests / environments without chrome.storage.session)
 let fallbackState: SessionStateSnapshot | null = null;
+// Serialize concurrent read-modify-write updates in the same SW/process
+let updateChain: Promise<unknown> = Promise.resolve();
 
 function cloneState(state: SessionStateSnapshot): SessionStateSnapshot {
   return JSON.parse(JSON.stringify(state)) as SessionStateSnapshot;
@@ -191,10 +193,18 @@ export async function updateSessionState(
   updater: (state: SessionStateSnapshot, now: number) => void | Promise<void>,
   now: number = Date.now(),
 ): Promise<SessionStateSnapshot> {
-  const state = await getSessionState(now);
-  await updater(state, now);
-  await writeState(state);
-  return state;
+  const run = async (): Promise<SessionStateSnapshot> => {
+    const state = await getSessionState(now);
+    await updater(state, now);
+    await writeState(state);
+    return state;
+  };
+  const next = updateChain.then(run, run);
+  updateChain = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
 }
 
 export async function resetSessionState(): Promise<void> {
@@ -211,39 +221,40 @@ export function _resetMemorySessionState(): void {
 
 export const READY_QUEUE_LIMIT = 30;
 
-export async function getReadyQueue(): Promise<ReadyQueueItem[]> {
-  const state = await getSessionState();
+export async function getReadyQueue(now: number = Date.now()): Promise<ReadyQueueItem[]> {
+  const state = await getSessionState(now);
   return state.readyQueue;
 }
 
 export async function pushReadyQueue(
   items: ReadyQueueItem[],
   limit: number = READY_QUEUE_LIMIT,
+  now: number = Date.now(),
 ): Promise<ReadyQueueItem[]> {
-  if (items.length === 0) return getReadyQueue();
+  if (items.length === 0) return getReadyQueue(now);
   const state = await updateSessionState((s) => {
     const existing = s.readyQueue.filter((q) => !items.some((i) => i.uid === q.uid));
     const merged = [...existing, ...items].sort((a, b) => b.decision.finalScore - a.decision.finalScore);
     s.readyQueue = merged.slice(0, limit);
-  });
+  }, now);
   return state.readyQueue;
 }
 
-export async function popReadyQueue(count: number): Promise<ReadyQueueItem[]> {
+export async function popReadyQueue(count: number, now: number = Date.now()): Promise<ReadyQueueItem[]> {
   if (count <= 0) return [];
   let popped: ReadyQueueItem[] = [];
   await updateSessionState((s) => {
     const sorted = [...s.readyQueue].sort((a, b) => b.decision.finalScore - a.decision.finalScore);
     popped = sorted.slice(0, count);
     s.readyQueue = sorted.slice(count);
-  });
+  }, now);
   return popped;
 }
 
-export async function clearReadyQueue(): Promise<void> {
+export async function clearReadyQueue(now: number = Date.now()): Promise<void> {
   await updateSessionState((s) => {
     s.readyQueue = [];
-  });
+  }, now);
 }
 
 // ---- cooldown ----

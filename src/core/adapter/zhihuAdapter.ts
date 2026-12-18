@@ -129,8 +129,8 @@ export function isYanxuanPaid(target: Record<string, any>, rawHtml: string, plai
   const columnName = String(target.column?.title || target.column_info?.title || '');
   if (/盐选/.test(authorName) || /yanxuan/i.test(authorToken) || /盐选/.test(columnName)) return true;
   if (target.is_labeled === true) {
-    const labelText = `${rawHtml}\n${plainText}\n${target.label_info?.text || ''}\n${target.label_info?.type || ''}`;
-    if (YANXUAN_TEXT_RE.test(labelText) || /故事|专栏|付费/.test(labelText)) return true;
+    const labelText = `${target.label_info?.text || ''}\n${target.label_info?.type || ''}\n${target.label_info?.foreground || ''}`.trim();
+    if (labelText && (YANXUAN_TEXT_RE.test(labelText) || /故事|专栏|付费/.test(labelText))) return true;
   }
   if (YANXUAN_TEXT_RE.test(rawHtml || '') || PAID_WALL_RE.test(rawHtml || '')) return true;
   return false;
@@ -170,31 +170,122 @@ function normalizeContentType(raw: unknown, isAd: boolean): ContentType {
   return 'unknown';
 }
 
-function buildUrl(type: ContentType, id: string, target: Record<string, any>, question: Record<string, any>): string {
+interface AdMeta {
+  title: string;
+  brandName: string;
+  landingUrl: string;
+}
+
+function parseAdMeta(entry: Record<string, any>): AdMeta {
+  const empty: AdMeta = { title: '', brandName: '', landingUrl: '' };
+  const raw = entry.ad_json ?? entry.ad_info ?? entry.ad;
+  if (!raw) return empty;
+  let obj: any = raw;
+  if (typeof raw === 'string') {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      return empty;
+    }
+  }
+  if (!obj || typeof obj !== 'object') return empty;
+  const ad = obj.ad && typeof obj.ad === 'object' ? obj.ad : obj;
+  const creative =
+    (Array.isArray(ad.creatives) && ad.creatives[0] && typeof ad.creatives[0] === 'object'
+      ? ad.creatives[0]
+      : null) ||
+    (Array.isArray(obj.creatives) && obj.creatives[0] && typeof obj.creatives[0] === 'object'
+      ? obj.creatives[0]
+      : null) ||
+    {};
+  const title =
+    safeString(creative.title) ||
+    safeString(creative.description) ||
+    safeString(ad.title) ||
+    safeString(obj.title);
+  const brandName =
+    safeString(ad.brand?.name) ||
+    safeString(creative.brand?.name) ||
+    safeString(obj.brand?.name) ||
+    safeString(ad.sponsor?.name) ||
+    safeString(creative.footer?.name);
+  const landingUrl =
+    safeString(creative.landing_url) ||
+    safeString(creative.target_url) ||
+    safeString(ad.landing_url) ||
+    safeString(obj.landing_url);
+  return {
+    title: title.replace(/\s+/g, ' ').trim(),
+    brandName: brandName.replace(/\s+/g, ' ').trim(),
+    landingUrl: landingUrl.trim(),
+  };
+}
+
+function extractQuestionId(question: Record<string, any>, target: Record<string, any>): string {
+  const direct = safeString(question.id) || safeString(target.question_id);
+  if (direct) return direct;
+  const qUrl = safeString(question.url);
+  const match = qUrl.match(/\/questions?\/(\d+)/i);
+  return match ? match[1] : '';
+}
+
+function normalizeWebUrl(rawUrl: string, qid: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  let full = trimmed;
+  if (full.startsWith('//')) full = `https:${full}`;
+  else if (full.startsWith('/')) full = `https://www.zhihu.com${full}`;
+  else if (!/^https?:\/\//i.test(full)) full = `https://www.zhihu.com/${full}`;
+
+  // 知乎 API 返回的 target.url 常为 https://api.zhihu.com/... 或 https://www.zhihu.com/api/v4/answers|articles|zvideos|pins/{id}
+  if (/^https?:\/\/(?:api\.zhihu\.com|www\.zhihu\.com\/api\/v\d+)\//i.test(full)) {
+    const ansMatch = full.match(/\/answers\/([^/?#]+)/i);
+    if (ansMatch) {
+      return qid
+        ? `https://www.zhihu.com/question/${qid}/answer/${ansMatch[1]}`
+        : `https://www.zhihu.com/answer/${ansMatch[1]}`;
+    }
+    const artMatch = full.match(/\/articles\/([^/?#]+)/i);
+    if (artMatch) return `https://zhuanlan.zhihu.com/p/${artMatch[1]}`;
+    const vidMatch = full.match(/\/zvideos?\/([^/?#]+)/i);
+    if (vidMatch) return `https://www.zhihu.com/zvideo/${vidMatch[1]}`;
+    const pinMatch = full.match(/\/pins\/([^/?#]+)/i);
+    if (pinMatch) return `https://www.zhihu.com/pin/${pinMatch[1]}`;
+    const qMatch = full.match(/\/questions\/([^/?#]+)/i);
+    if (qMatch) return `https://www.zhihu.com/question/${qMatch[1]}`;
+    return '';
+  }
+  return full;
+}
+
+function buildUrl(
+  type: ContentType,
+  id: string,
+  target: Record<string, any>,
+  question: Record<string, any>,
+  adMeta?: AdMeta,
+): string {
+  const qid = extractQuestionId(question, target);
   const rawUrl = safeString(target.url) || safeString(target.share_url);
   if (rawUrl) {
-    if (rawUrl.startsWith('//')) return `https:${rawUrl}`;
-    if (rawUrl.startsWith('/')) return `https://www.zhihu.com${rawUrl}`;
-    if (/^https?:\/\//i.test(rawUrl)) return rawUrl;
-    return `https://www.zhihu.com/${rawUrl}`;
+    const normalized = normalizeWebUrl(rawUrl, qid);
+    if (normalized) return normalized;
   }
   const questionUrl = safeString(question.url);
   if (type === 'answer') {
-    if (questionUrl) {
-      const base = questionUrl.startsWith('http')
-        ? questionUrl
-        : questionUrl.startsWith('//')
-          ? `https:${questionUrl}`
-          : `https://www.zhihu.com${questionUrl.startsWith('/') ? '' : '/'}${questionUrl}`;
-      return `${base.replace(/\/+$/, '')}/answer/${id}`;
-    }
-    const qid = safeString(question.id) || safeString(target.question_id);
     if (qid) return `https://www.zhihu.com/question/${qid}/answer/${id}`;
+    if (questionUrl) {
+      const normalizedQ = normalizeWebUrl(questionUrl, qid);
+      if (normalizedQ) return `${normalizedQ.replace(/\/+$/, '')}/answer/${id}`;
+    }
     return `https://www.zhihu.com/answer/${id}`;
   }
   if (type === 'article') return `https://zhuanlan.zhihu.com/p/${id}`;
   if (type === 'zvideo') return `https://www.zhihu.com/zvideo/${id}`;
   if (type === 'pin') return `https://www.zhihu.com/pin/${id}`;
+  if (type === 'ad' && adMeta?.landingUrl && /^https?:\/\//i.test(adMeta.landingUrl)) {
+    return adMeta.landingUrl;
+  }
   return '';
 }
 
@@ -251,15 +342,17 @@ export function normalizeFeedEntry(input: unknown): FeedItem {
     return {};
   })();
 
+  const adMeta = isAd ? parseAdMeta(entry) : undefined;
   const titleCandidate =
     safeString(target.title) ||
     safeString(question.title) ||
     safeString(target.question_title) ||
     safeString(entry.title) ||
     safeString(target.video?.title) ||
+    (adMeta?.title || (isAd && adMeta?.brandName ? `${adMeta.brandName} · 商业推广` : '')) ||
     (type === 'pin' || type === 'zvideo' ? plainText.slice(0, 48) : '') ||
-    '无标题';
-  const title = titleCandidate.replace(/\s+/g, ' ').trim() || '无标题';
+    (isAd ? '知乎商业推广' : '无标题');
+  const title = titleCandidate.replace(/\s+/g, ' ').trim() || (isAd ? '知乎商业推广' : '无标题');
 
   const idRaw =
     target.id ??
@@ -276,9 +369,13 @@ export function normalizeFeedEntry(input: unknown): FeedItem {
 
   const uid = `${type}_${id}`;
 
-  const authorName = safeString(authorRaw.name) || '匿名用户';
+  const rawAuthorName = safeString(authorRaw.name);
+  const authorName = rawAuthorName || (isAd ? adMeta?.brandName || '广告推广' : '匿名用户');
   const author: FeedItem['author'] = {
-    id: safeString(authorRaw.id) || safeString(authorRaw.url_token) || `author_${hashString(authorName)}`,
+    id:
+      safeString(authorRaw.id) ||
+      safeString(authorRaw.url_token) ||
+      (isAd ? `ad_brand_${hashString(authorName)}` : `author_${hashString(authorName)}`),
     urlToken: safeString(authorRaw.url_token),
     name: authorName,
     headline: safeString(authorRaw.headline).replace(/\s+/g, ' ').trim(),
@@ -312,7 +409,7 @@ export function normalizeFeedEntry(input: unknown): FeedItem {
     hasCommerceLink: hasCommerceSignals(rawHtml, plainText),
   };
 
-  const url = buildUrl(type, id, target, question);
+  const url = buildUrl(type, id, target, question, adMeta);
 
   return {
     uid,
