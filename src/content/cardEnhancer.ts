@@ -8,7 +8,7 @@ import {
   onAiReleasedFromDrawer,
 } from './ui/events';
 
-const STYLE_ID = 'zc-card-style-v2';
+const STYLE_ID = 'zc-card-style-v3';
 
 export interface AiPageInitState {
   markedUids: string[];
@@ -120,12 +120,15 @@ function getCardMeta(card: Element, uid: string, decision?: FilterDecision): { t
 }
 
 function injectStyles(): void {
+  const legacy = document.getElementById('zc-card-style-v2');
+  if (legacy) legacy.remove();
   if (document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;
   style.textContent = `
 .zc-card-root { position: relative; }
 .zc-card-root[data-zc-ai-badged="true"] .RichContent { opacity: 0.62; }
+.zc-card-root[data-zc-collapsed="true"] .zc-card-header,
 .zc-card-root[data-zc-collapsed="true"] .RichContent,
 .zc-card-root[data-zc-collapsed="true"] .ContentItem-actions,
 .zc-card-root[data-zc-collapsed="true"] .ContentItem-time,
@@ -135,7 +138,9 @@ function injectStyles(): void {
 .zc-collapsed-bar-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .zc-collapsed-btn { appearance: none; border: 1px solid #d8b4fe; background: #fff; color: #7e22ce; font-size: 11.5px; font-weight: 600; padding: 4px 9px; border-radius: 7px; cursor: pointer; transition: all 0.14s ease; }
 .zc-collapsed-btn:hover { background: #f3e8ff; border-color: #c084fc; }
-.zc-badge-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 8px 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; font-size: 12px; line-height: 1; }
+.zc-card-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; margin: 0 0 8px 0; min-height: 24px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+.zc-badge-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; font-size: 12px; line-height: 1; min-width: 0; }
+.zc-badge-row:empty { display: none; }
 .zc-badge { display: inline-flex; align-items: center; gap: 3px; padding: 4px 8px; border-radius: 999px; border: 1px solid transparent; font-weight: 600; letter-spacing: 0.01em; white-space: nowrap; }
 .zc-badge--score { background: #eef2ff; color: #4338ca; border-color: #c7d2fe; }
 .zc-badge--tag { background: #f0f9ff; color: #0369a1; border-color: #bae6fd; font-weight: 500; }
@@ -144,9 +149,9 @@ function injectStyles(): void {
 .zc-badge--whitelist { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
 .zc-badge-fold-btn { appearance: none; border: 1px solid #f9a8d4; background: #fff; color: #be185d; font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 999px; cursor: pointer; }
 .zc-badge-fold-btn:hover { background: #fce7f3; }
-.zc-card-actions { position: absolute; top: 10px; right: 10px; display: flex; gap: 6px; z-index: 20; opacity: 0; pointer-events: none; transition: opacity 0.16s ease; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
-.zc-card-root:hover > .zc-card-actions, .zc-card-root:focus-within > .zc-card-actions, .zc-card-root[data-zc-ai-marked="true"] > .zc-card-actions { opacity: 1; pointer-events: auto; }
-.zc-action-btn { appearance: none; border: 1px solid #e2e8f0; background: rgba(255,255,255,0.96); color: #475569; font-size: 12px; line-height: 1; padding: 6px 9px; border-radius: 8px; cursor: pointer; box-shadow: 0 2px 8px rgba(15,23,42,0.08); transition: all 0.14s ease; white-space: nowrap; }
+.zc-card-actions { margin-left: auto; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; flex-shrink: 0; opacity: 0.62; transition: opacity 0.16s ease; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+.zc-card-root:hover .zc-card-actions, .zc-card-root:focus-within .zc-card-actions, .zc-card-root[data-zc-ai-marked="true"] .zc-card-actions { opacity: 1; }
+.zc-action-btn { appearance: none; border: 1px solid #e2e8f0; background: #f8fafc; color: #64748b; font-size: 11.5px; line-height: 1; padding: 4px 8px; border-radius: 6px; cursor: pointer; transition: all 0.14s ease; white-space: nowrap; }
 .zc-action-btn:hover { color: #b91c1c; border-color: #fecaca; background: #fef2f2; }
 .zc-action-btn[data-zc-action="mark"]:hover { color: #b45309; border-color: #fde68a; background: #fffbeb; }
 .zc-action-btn[data-zc-action="mark-ai"]:hover { color: #9d174d; border-color: #fbcfe8; background: #fdf2f8; }
@@ -163,7 +168,7 @@ html.zc-theme-dark .zc-badge--warn_outdated { background: rgba(245,158,11,0.18);
 html.zc-theme-dark .zc-badge--warn_ai { background: rgba(236,72,153,0.2); color: #f9a8d4; border-color: rgba(244,114,182,0.45); }
 html.zc-theme-dark .zc-badge--whitelist { background: rgba(16,185,129,0.16); color: #6ee7b7; border-color: rgba(52,211,153,0.4); }
 html.zc-theme-dark .zc-badge-fold-btn { background: rgba(30,41,59,0.9); border-color: rgba(244,114,182,0.5); color: #f9a8d4; }
-html.zc-theme-dark .zc-action-btn { background: rgba(30,41,59,0.95); border-color: rgba(100,116,139,0.6); color: #cbd5e1; box-shadow: 0 2px 10px rgba(0,0,0,0.35); }
+html.zc-theme-dark .zc-action-btn { background: rgba(30,41,59,0.85); border-color: rgba(100,116,139,0.45); color: #94a3b8; }
 html.zc-theme-dark .zc-action-btn:hover { color: #fca5a5; border-color: rgba(248,113,113,0.6); background: rgba(127,29,29,0.5); }
 html.zc-theme-dark .zc-action-btn[data-zc-action="mark"]:hover { color: #fcd34d; border-color: rgba(251,191,36,0.6); background: rgba(120,53,15,0.5); }
 html.zc-theme-dark .zc-action-btn[data-zc-action="mark-ai"]:hover,
@@ -379,13 +384,37 @@ async function handleMarkAi(
   );
 }
 
+function ensureCardHeader(card: Element, contentEl: Element): HTMLElement {
+  let header = card.querySelector('.zc-card-header') as HTMLElement | null;
+  if (header) return header;
+  header = document.createElement('div');
+  header.className = 'zc-card-header';
+  const badgeRow = document.createElement('div');
+  badgeRow.className = 'zc-badge-row';
+  header.appendChild(badgeRow);
+
+  const titleEl = contentEl.querySelector('.ContentItem-title');
+  if (titleEl && titleEl.parentElement) {
+    titleEl.parentElement.insertBefore(header, titleEl);
+  } else {
+    contentEl.insertBefore(header, contentEl.firstChild);
+  }
+  return header;
+}
+
 function attachActions(
   card: Element,
+  header: HTMLElement,
   uid: string,
   author: { authorId: string; authorName: string; authorUrlToken: string },
   decision?: FilterDecision,
 ): HTMLElement {
-  let actions = card.querySelector(':scope > .zc-card-actions') as HTMLElement | null;
+  // 清理旧版本可能残留在卡片直属子节点上的悬浮按钮容器
+  const legacyActions = card.querySelector(':scope > .zc-card-actions');
+  if (legacyActions && legacyActions.parentElement !== header) {
+    legacyActions.remove();
+  }
+  let actions = header.querySelector(':scope > .zc-card-actions') as HTMLElement | null;
   if (actions) {
     const aiBtn = actions.querySelector('[data-zc-action="mark-ai"]') as HTMLButtonElement | null;
     if (aiBtn) {
@@ -482,7 +511,7 @@ function attachActions(
   actions.appendChild(aiBtn);
   actions.appendChild(blockBtn);
   actions.appendChild(markBtn);
-  card.appendChild(actions);
+  header.appendChild(actions);
   return actions;
 }
 
@@ -555,7 +584,8 @@ function enhanceCard(card: Element, opts: { forceApplyFold?: boolean } = {}): bo
   if (aiInfo.isManual) card.setAttribute('data-zc-ai-marked', 'true');
   else card.removeAttribute('data-zc-ai-marked');
 
-  attachActions(card, uid, author, decision);
+  const header = ensureCardHeader(card, contentEl);
+  attachActions(card, header, uid, author, decision);
 
   const shouldCollapseNow = (() => {
     if (!aiInfo.collapsible) return false;
@@ -594,11 +624,19 @@ function enhanceCard(card: Element, opts: { forceApplyFold?: boolean } = {}): bo
   if (card.getAttribute('data-zc-badge-sig') === sig) return aiInfo.collapsible;
   card.setAttribute('data-zc-badge-sig', sig);
 
-  const existingRow = card.querySelector(':scope > .zc-badge-row, .ContentItem > .zc-badge-row');
-  if (existingRow) existingRow.remove();
+  const legacyRow = card.querySelector(':scope > .zc-badge-row, .ContentItem > .zc-badge-row');
+  if (legacyRow && legacyRow.parentElement !== header) legacyRow.remove();
+
+  let badgeRow = header.querySelector(':scope > .zc-badge-row') as HTMLElement | null;
+  if (!badgeRow) {
+    badgeRow = document.createElement('div');
+    badgeRow.className = 'zc-badge-row';
+    header.insertBefore(badgeRow, header.firstChild);
+  }
+  badgeRow.replaceChildren();
 
   if (badges.length > 0 && !isCollapsed) {
-    const row = buildBadgeRow(
+    const built = buildBadgeRow(
       badges,
       showFoldBtn
         ? () => {
@@ -610,11 +648,8 @@ function enhanceCard(card: Element, opts: { forceApplyFold?: boolean } = {}): bo
           }
         : undefined,
     );
-    const titleEl = contentEl.querySelector('.ContentItem-title');
-    if (titleEl && titleEl.parentElement) {
-      titleEl.parentElement.insertBefore(row, titleEl);
-    } else {
-      contentEl.insertBefore(row, contentEl.firstChild);
+    while (built.firstChild) {
+      badgeRow.appendChild(built.firstChild);
     }
   }
   return aiInfo.collapsible;
