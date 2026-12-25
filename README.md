@@ -141,11 +141,14 @@ zhihu-curator/
 - [x] BYOS：WebDAV / GitHub Private Gist 全量云同步、离线 JSON 备份
 - [x] 单元测试、类型检查、构建产物 IIFE 核验与浏览器 UI 实测截图
 
-### v2 / Phase 4（后续迭代）
+### v2.0（规划中，详见 [DESIGN.md](DESIGN.md)）
+- [ ] **AI 回答全链路治理**：L1 原生 AI 声明 / Markdown 源码残留初筛、全场景一键标记 AI 回答（5 秒撤销 + 跨页回显）、AI 起号连坐（`aiStrikeCount` / `auto_banned_ai`）、L3 `isAiGeneratedSlop` 维度与 `ai_marked_items` 多端同步。
+- [ ] **问题详情页一键折叠 AI 回答**：防 React 崩溃 `data-zc-collapsed` 占位灰条 + 异步判定仅静默折叠视口下方（防跳屏）+ 悬浮胶囊全局折叠开关。
+- [ ] **Token 压缩与每日调用预算硬熔断**：支持紧凑输出、Prefix Caching 友好排版与 `dailyCallLimit` 预算保护。
+- [ ] **本机常驻轻量判别与多机同步服务（`server/`）**：FastAPI + ONNX `bge-small-zh-v1.5` + 8 维风格特征 + 私有增量分类头 + K-Means 多中心兴趣向量 + SQLite WAL，通过 Tailscale 加密内网服务多台设备（500ms 断线无缝降级 + 可选灰区 LLM 兜底）。
 - [ ] **知乎导航栏「智能精选」多路召回 Tab**：融合关注人二度动态（40%）+ 高频兴趣话题精华（40%）+ 原生推荐探索（20%），独立于首页推荐流。
 - [ ] **实验性「知乎原生负反馈反哺」开关**（默认关闭）：PC 端拦截高置信度广告号/低质内容时，按严格节流（≥ 3 秒/次）向知乎服务端触发原生「不感兴趣」，间接净化同一账号的手机 App 推荐流。
 - [ ] Safari / Android 移动端浏览器扩展移植与同步联动。
-- [ ] 可选主动预拉模式（实测确认 `paging.next` 无 `x-zse-96` 校验后开放）与更多 LLM 评分维度。
 
 ## 📄 License
 
