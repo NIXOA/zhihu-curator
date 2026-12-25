@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "Zhihu Curator · 知乎自定义推荐算法",
   "short_name": "Zhihu Curator",
-  "version": "1.0.0",
-  "description": "三层漏斗降噪 + 账号兴趣画像 + LLM 精排 + 多端同步，重塑你的知乎推荐流。",
+  "version": "2.0.0",
+  "description": "三层漏斗降噪 + 账号兴趣画像 + AI 回答一键标记与防跳屏折叠 + LLM 精排与预算护栏 + 多端同步。",
   "minimum_chrome_version": "111",
   "icons": {
     "16": "icons/icon16.png",
@@ -37,6 +37,7 @@
   ],
   "optional_host_permissions": [
     "https://*/*",
+    "http://*/*",
     "http://localhost/*",
     "http://127.0.0.1/*"
   ],

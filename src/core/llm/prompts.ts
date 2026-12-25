@@ -48,9 +48,13 @@ export function toPromptFeedItem(item: FeedItem): PromptFeedItem {
 export function buildScoringSystemPrompt(
   profileText: string,
   now: number = Date.now(),
+  compactOutput: boolean = true,
 ): string {
   const yearMonth = currentYearMonth(now);
   const profile = profileText && profileText.trim() ? profileText.trim() : DEFAULT_PROFILE_PLACEHOLDER;
+  const reasonRule = compactOutput
+    ? '不超过18字的中文评语；为节省输出，仅当任一风险布尔值为 true 或综合低分拦截时填写原因，正常放行请直接输出空字符串 ""。'
+    : '不超过18字的中文评语（若拦截则说明具体原因）。';
   return `你是一个高标准的信息流策展与反垃圾评估引擎。当前时间是 ${yearMonth}。
 你的任务是根据用户的个人兴趣档案，对一批知乎候选内容进行批量打分与风险识别。
 
@@ -62,9 +66,10 @@ ${profile}
 2. qualityScore (0-10): 信息密度、逻辑严谨度与原创含金量。硬核干货/深度分析 8-10，普通讨论 5-7，水贴/洗稿/复读机 0-4。
 3. isStealthAd (boolean): 是否为隐性带货、软文评测、卖课引流、理财/培训营销、或伪装成科普的商业推广。请特别留意 excerpt 末尾部分是否出现引流公众号、评论区领资料、推荐具体店铺/品牌/课程等话术。
 4. isOutdatedTutorial (boolean): 结合当前时间 (${yearMonth}) 与 created/updated 时间判断——如果内容属于软件配置、编程框架、AI工具、数码选购、政策攻略等强时效领域且明显已过时（警惕创建于多年前但近期仅微调的旧帖），标为 true；基础学科/历史/人文等常青内容标为 false。
-5. isLowValueEmotion (boolean): 是否为编故事、贩卖焦虑、性别/地域对立引战、纯情绪宣泄或低质标题党。
-6. tags: 1~2个极简中文主题标签（每个不超过4个字）。
-7. reason: 不超过18字的中文评语（若拦截则说明具体原因）。
+5. isAiGeneratedSlop (boolean): 是否为典型的低质 AI 生成/模板化洗稿八股文（特征：缺乏真实第一人称经历或具体数据、大量空洞套话如“总而言之/值得注意的是/综上所述”、机械堆砌“首先/其次/再次”分点且无实质信息增量、或残留未清理的 Markdown 符号）。注意：若作者借助 AI 排版但包含真实独到经验与高信息密度，标为 false。
+6. isLowValueEmotion (boolean): 是否为编故事、贩卖焦虑、性别/地域对立引战、纯情绪宣泄或低质标题党。
+7. tags: 1~2个极简中文主题标签（每个不超过4个字）。
+8. reason: ${reasonRule}
 
 【输出要求】
 严格输出合法的 JSON 对象，不要包含任何 Markdown 代码块标记或额外说明，格式如下：
@@ -76,9 +81,10 @@ ${profile}
       "qualityScore": 9.0,
       "isStealthAd": false,
       "isOutdatedTutorial": false,
+      "isAiGeneratedSlop": false,
       "isLowValueEmotion": false,
       "tags": ["端侧AI", "架构"],
-      "reason": "深度剖析端侧推理优化，时效性新"
+      "reason": ${compactOutput ? '""' : '"深度剖析端侧推理优化，时效性新"'}
     }
   ]
 }`;
@@ -93,9 +99,10 @@ export function buildScoringMessages(
   items: FeedItem[],
   profileText: string,
   now: number = Date.now(),
+  compactOutput: boolean = true,
 ): Array<{ role: 'system' | 'user'; content: string }> {
   return [
-    { role: 'system', content: buildScoringSystemPrompt(profileText, now) },
+    { role: 'system', content: buildScoringSystemPrompt(profileText, now, compactOutput) },
     { role: 'user', content: buildScoringUserPrompt(items) },
   ];
 }

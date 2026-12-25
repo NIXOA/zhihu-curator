@@ -1,5 +1,5 @@
 import Dexie, { type Table } from 'dexie';
-import type { FilteredLog, LlmItemScore } from '../types/feed';
+import type { AiMarkedRecord, FilteredLog, LlmItemScore } from '../types/feed';
 import type { AuthorProfile, AuthorStatus } from '../types/settings';
 
 export interface SeenItem {
@@ -25,6 +25,8 @@ export type BehaviorEventType =
   | 'quick_skip'
   | 'block_author'
   | 'mark_ad_outdated'
+  | 'mark_ai'
+  | 'unmark_ai'
   | 'false_positive_release'
   | 'feedback_revision';
 
@@ -49,6 +51,7 @@ export class ZhihuCuratorDB extends Dexie {
   filtered_logs!: Table<FilteredLog, string>;
   llm_cache!: Table<LlmCacheEntry, string>;
   author_profiles!: Table<AuthorProfile, string>;
+  ai_marked_items!: Table<AiMarkedRecord, string>;
   behavior_events!: Table<BehaviorEvent, number>;
   user_profile!: Table<UserProfileRecord, string>;
 
@@ -62,6 +65,26 @@ export class ZhihuCuratorDB extends Dexie {
       behavior_events: '++id, uid, authorId, type, createdAt',
       user_profile: '&key',
     });
+    this.version(2)
+      .stores({
+        seen_items: '&uid, seenAt',
+        filtered_logs: '&uid, category, filteredAt',
+        llm_cache: '&cacheKey, cachedAt',
+        author_profiles: '&authorId, urlToken, status, adStrikeCount, aiStrikeCount, updatedAt',
+        ai_marked_items: '&uid, authorId, source, markedAt, updatedAt',
+        behavior_events: '++id, uid, authorId, type, createdAt',
+        user_profile: '&key',
+      })
+      .upgrade(async (tx) => {
+        await tx
+          .table('author_profiles')
+          .toCollection()
+          .modify((author: any) => {
+            if (typeof author.aiStrikeCount !== 'number') {
+              author.aiStrikeCount = 0;
+            }
+          });
+      });
   }
 
   async markSeen(items: SeenItem[]): Promise<void> {
@@ -129,7 +152,8 @@ export class ZhihuCuratorDB extends Dexie {
       );
     }
     rows.sort((a, b) => {
-      const rank = (s: AuthorStatus) => (s === 'auto_banned' ? 0 : s === 'blacklist' ? 1 : s === 'whitelist' ? 2 : 3);
+      const rank = (s: AuthorStatus) =>
+        s === 'auto_banned' ? 0 : s === 'auto_banned_ai' ? 1 : s === 'blacklist' ? 2 : s === 'whitelist' ? 3 : 4;
       const d = rank(a.status) - rank(b.status);
       if (d !== 0) return d;
       return b.updatedAt - a.updatedAt;
@@ -144,6 +168,40 @@ export class ZhihuCuratorDB extends Dexie {
   async bulkPutAuthors(profiles: AuthorProfile[]): Promise<void> {
     if (!profiles.length) return;
     await this.author_profiles.bulkPut(profiles);
+  }
+
+  async getAiMarked(uid: string): Promise<AiMarkedRecord | undefined> {
+    return this.ai_marked_items.get(uid);
+  }
+
+  async getAiMarkedMap(uids: string[]): Promise<Map<string, AiMarkedRecord>> {
+    const out = new Map<string, AiMarkedRecord>();
+    if (!uids.length) return out;
+    const rows = await this.ai_marked_items.bulkGet(uids);
+    for (const r of rows) {
+      if (r && !(typeof r.deletedAt === 'number' && r.deletedAt > 0)) {
+        out.set(r.uid, r);
+      }
+    }
+    return out;
+  }
+
+  async putAiMarked(record: AiMarkedRecord): Promise<void> {
+    await this.ai_marked_items.put(record);
+  }
+
+  async listActiveAiMarked(limit = 500): Promise<AiMarkedRecord[]> {
+    const rows = await this.ai_marked_items.orderBy('markedAt').reverse().limit(limit).toArray();
+    return rows.filter((r) => !(typeof r.deletedAt === 'number' && r.deletedAt > 0));
+  }
+
+  async listAllAiMarked(): Promise<AiMarkedRecord[]> {
+    return this.ai_marked_items.toArray();
+  }
+
+  async bulkPutAiMarked(records: AiMarkedRecord[]): Promise<void> {
+    if (!records.length) return;
+    await this.ai_marked_items.bulkPut(records);
   }
 
   async getLlmCache(cacheKey: string): Promise<LlmCacheEntry | undefined> {

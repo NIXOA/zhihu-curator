@@ -1,4 +1,6 @@
 import type {
+  AiMarkedRecord,
+  DecisionBadge,
   DecisionMap,
   FeedItem,
   FilterCategory,
@@ -6,7 +8,7 @@ import type {
   FilteredLog,
   LlmItemScore,
 } from '../types/feed';
-import type { AuthorProfile, LocalSecrets, Settings } from '../types/settings';
+import type { AuthorProfile, DailyBudgetState, LocalSecrets, Settings } from '../types/settings';
 import type { ProcessFeedResult } from '../types/messages';
 import {
   extractFeedEntries,
@@ -14,11 +16,12 @@ import {
   rebuildFeedResponse,
 } from './adapter/zhihuAdapter';
 import { decisionToFilteredLog, runL1HardFilter } from './filter/l1HardFilter';
-import { evaluateL2, ensureAuthorProfile, incrementAdStrike } from './filter/l2AutoBan';
+import { evaluateL2, ensureAuthorProfile, incrementAdStrike, incrementAiStrike } from './filter/l2AutoBan';
+import { createAiMarkRecord } from './filter/aiDetector';
 import type { TimeDecayResult } from './filter/timeDecay';
 import { LlmClient } from './llm/client';
 import { scoreCandidates, scoreLocally, type ScoredCandidate } from './llm/scorer';
-import { getSecrets, getSettings } from '../storage/settingsStore';
+import { getDailyBudget, getSecrets, getSettings, incrementDailyBudget } from '../storage/settingsStore';
 import { ensureDbReady, type SeenItem } from '../storage/db';
 import {
   emptyCategoryCounts,
@@ -43,6 +46,13 @@ export interface PipelineStore {
   markSeen(items: SeenItem[]): Promise<void>;
   getAuthorProfiles(ids: string[]): Promise<AuthorProfile[]>;
   putAuthorProfile(profile: AuthorProfile): Promise<void>;
+  getAiMarkedMap?(uids: string[]): Promise<Map<string, AiMarkedRecord>>;
+  putAiMarked?(record: AiMarkedRecord): Promise<void>;
+  getDailyBudget?(now: number): Promise<DailyBudgetState>;
+  incrementDailyBudget?(
+    delta: { calls?: number; estInputTokens?: number; estOutputTokens?: number },
+    now: number,
+  ): Promise<DailyBudgetState>;
   addFilteredLog(log: FilteredLog): Promise<void>;
   removeFilteredLog?(uid: string): Promise<unknown>;
   getLlmCache(key: string): Promise<LlmItemScore | null | undefined>;
@@ -86,6 +96,20 @@ export function createDbPipelineStore(): PipelineStore {
       const db = await ensureDbReady();
       await db.putAuthor(profile);
     },
+    async getAiMarkedMap(uids) {
+      const db = await ensureDbReady();
+      return db.getAiMarkedMap(uids);
+    },
+    async putAiMarked(record) {
+      const db = await ensureDbReady();
+      await db.putAiMarked(record);
+    },
+    async getDailyBudget(now) {
+      return getDailyBudget(now);
+    },
+    async incrementDailyBudget(delta, now) {
+      return incrementDailyBudget(delta, now);
+    },
     async addFilteredLog(log) {
       const db = await ensureDbReady();
       await db.addFilteredLog(log);
@@ -126,13 +150,14 @@ export function createDefaultPipelineSession(): PipelineSession {
 const FALLBACK_PRIORITY: Record<FilterCategory, number> = {
   LOW_QUALITY: 0,
   OUTDATED_TUTORIAL: 1,
-  AD_STEALTH: 2,
-  YANXUAN_PAID: 3,
-  BLACKLIST_AUTHOR: 4,
-  AD_EXPLICIT: 5,
-  AD_COMMERCE_CARD: 6,
-  BLACKLIST_KEYWORD: 7,
-  DUPLICATE_SEEN: 8,
+  AI_GENERATED_SLOP: 2,
+  AD_STEALTH: 3,
+  YANXUAN_PAID: 4,
+  BLACKLIST_AUTHOR: 5,
+  AD_EXPLICIT: 6,
+  AD_COMMERCE_CARD: 7,
+  BLACKLIST_KEYWORD: 8,
+  DUPLICATE_SEEN: 9,
 };
 
 interface BlockedEntry {
@@ -183,6 +208,19 @@ export class Pipeline {
     const existing = profiles.get(item.author.id);
     const base = ensureAuthorProfile(item, existing, now);
     const updated = incrementAdStrike(base, rules, now);
+    profiles.set(updated.authorId, updated);
+    await this.store.putAuthorProfile(updated);
+  }
+
+  private async applyAuthorAiStrike(
+    item: FeedItem,
+    profiles: Map<string, AuthorProfile>,
+    rules: Settings['rules'],
+    now: number,
+  ): Promise<void> {
+    const existing = profiles.get(item.author.id);
+    const base = ensureAuthorProfile(item, existing, now);
+    const updated = incrementAiStrike(base, rules, now);
     profiles.set(updated.authorId, updated);
     await this.store.putAuthorProfile(updated);
   }
@@ -241,6 +279,9 @@ export class Pipeline {
     const uniqueAuthorIds = Array.from(new Set(items.map((i) => i.author.id)));
     const authorList = await this.store.getAuthorProfiles(uniqueAuthorIds);
     const profiles = new Map<string, AuthorProfile>(authorList.map((p) => [p.authorId, p]));
+    const aiMarkedMap = this.store.getAiMarkedMap
+      ? await this.store.getAiMarkedMap(items.map((i) => i.uid))
+      : new Map<string, AiMarkedRecord>();
 
     const seenSet = isQuestionFeed
       ? new Set<string>()
@@ -253,7 +294,12 @@ export class Pipeline {
     for (const p of profiles.values()) statusMap.set(p.authorId, p.status);
 
     const blockedList: BlockedEntry[] = [];
-    const l1Passed: Array<{ item: FeedItem; timeDecay: TimeDecayResult }> = [];
+    const l1Passed: Array<{
+      item: FeedItem;
+      timeDecay: TimeDecayResult;
+      l1Badges: DecisionBadge[];
+      l1AiCollapsible: boolean;
+    }> = [];
     const allDecisions: DecisionMap = {};
 
     // ---------- L1 hard filter ----------
@@ -261,7 +307,9 @@ export class Pipeline {
       const res = runL1HardFilter(item, {
         rules,
         authorStatuses: statusMap,
+        aiMarkedMap,
         seenUids: batchSeen,
+        isQuestionFeed,
         now,
       });
       allDecisions[item.uid] = res.decision;
@@ -277,12 +325,17 @@ export class Pipeline {
         continue;
       }
       batchSeen.add(item.uid);
-      l1Passed.push({ item, timeDecay: res.timeDecay });
+      l1Passed.push({
+        item,
+        timeDecay: res.timeDecay,
+        l1Badges: res.decision.badges,
+        l1AiCollapsible: Boolean(res.decision.isAiCollapsible),
+      });
     }
 
     // ---------- L2 author profile / auto-ban ----------
     const l2Passed: ScoredCandidate[] = [];
-    for (const { item, timeDecay } of l1Passed) {
+    for (const { item, timeDecay, l1Badges, l1AiCollapsible } of l1Passed) {
       const existing = profiles.get(item.author.id);
       const l2 = evaluateL2(item, existing, rules, now);
       profiles.set(l2.profile.authorId, l2.profile);
@@ -313,7 +366,13 @@ export class Pipeline {
         blockedList.push({ item, decision, timeDecay });
         continue;
       }
-      l2Passed.push({ item, timeDecay, isWhitelisted: l2.isWhitelisted });
+      l2Passed.push({
+        item,
+        timeDecay,
+        isWhitelisted: l2.isWhitelisted,
+        l1Badges,
+        l1AiCollapsible,
+      });
     }
 
     // ---------- L3 LLM semantic ranking (or local fallback) ----------
@@ -336,6 +395,23 @@ export class Pipeline {
             now,
           }),
       };
+      const dailyLimit = settings.llm.dailyCallLimit ?? 30;
+      const budgetCheck =
+        dailyLimit > 0 && this.store.getDailyBudget
+          ? async () => {
+              const b = await this.store.getDailyBudget!(now);
+              return { allowed: b.calls < dailyLimit, used: b.calls, limit: dailyLimit };
+            }
+          : undefined;
+      const onUsage = this.store.incrementDailyBudget
+        ? async (usage: { estInputTokens: number; estOutputTokens: number }) => {
+            await this.store.incrementDailyBudget!(
+              { calls: 1, estInputTokens: usage.estInputTokens, estOutputTokens: usage.estOutputTokens },
+              now,
+            );
+          }
+        : undefined;
+
       const scored = await scoreCandidates(l2Passed, {
         client,
         profileText: settings.profile.text,
@@ -344,6 +420,8 @@ export class Pipeline {
         now,
         cache,
         questionMode: isQuestionFeed,
+        budgetCheck,
+        onUsage,
       });
       llmDegraded = scored.degraded;
       llmDegradedReason = scored.degradedReason;
@@ -353,6 +431,24 @@ export class Pipeline {
         const cand = l2Passed[i];
         const decision = scored.decisions[i];
         allDecisions[decision.uid] = decision;
+        if (decision.llmScore?.isAiGeneratedSlop) {
+          await this.applyAuthorAiStrike(cand.item, profiles, rules, now);
+          statusMap.set(cand.item.author.id, profiles.get(cand.item.author.id)?.status || 'normal');
+          if (this.store.putAiMarked && !aiMarkedMap.has(cand.item.uid)) {
+            await this.store.putAiMarked(
+              createAiMarkRecord({
+                uid: cand.item.uid,
+                url: cand.item.url,
+                title: cand.item.title,
+                authorId: cand.item.author.id,
+                authorName: cand.item.author.name,
+                authorUrlToken: cand.item.author.urlToken,
+                source: 'llm',
+                now,
+              }),
+            );
+          }
+        }
         if (decision.passed) {
           passedList.push({
             uid: cand.item.uid,
@@ -380,7 +476,10 @@ export class Pipeline {
         await this.session.setLlmDegraded(false, undefined, now);
       }
       for (const cand of l2Passed) {
-        const decision = scoreLocally(cand.item, cand.timeDecay, cand.isWhitelisted, now);
+        const decision = scoreLocally(cand.item, cand.timeDecay, cand.isWhitelisted, now, {
+          l1Badges: cand.l1Badges,
+          l1AiCollapsible: cand.l1AiCollapsible,
+        });
         allDecisions[cand.item.uid] = decision;
         passedList.push({
           uid: cand.item.uid,
@@ -520,7 +619,10 @@ export class Pipeline {
    * 首屏 SSR DOM 兜底：仅执行 L1 硬过滤（+作者状态/时间衰减），
    * 不上报已读（避免与随后 API 首屏冲突），记录拦截日志与会话统计。
    */
-  async processSsrEntries(rawEntries: Record<string, unknown>[]): Promise<{ decisions: DecisionMap }> {
+  async processSsrEntries(
+    rawEntries: Record<string, unknown>[],
+    opts?: { isQuestionPage?: boolean },
+  ): Promise<{ decisions: DecisionMap }> {
     const now = this.nowFn();
     const settings = await getSettings(now);
     const decisions: DecisionMap = {};
@@ -545,6 +647,9 @@ export class Pipeline {
     const profiles = new Map(authorList.map((p) => [p.authorId, p]));
     const statusMap = new Map<string, AuthorProfile['status']>();
     for (const p of profiles.values()) statusMap.set(p.authorId, p.status);
+    const aiMarkedMap = this.store.getAiMarkedMap
+      ? await this.store.getAiMarkedMap(items.map((i) => i.uid))
+      : new Map<string, AiMarkedRecord>();
 
     const blockedCounts = emptyCategoryCounts();
     let blockedTotal = 0;
@@ -554,7 +659,9 @@ export class Pipeline {
       const res = runL1HardFilter(item, {
         rules,
         authorStatuses: statusMap,
+        aiMarkedMap,
         seenUids: new Set(),
+        isQuestionFeed: Boolean(opts?.isQuestionPage),
         now,
       });
       if (!res.decision.passed) {

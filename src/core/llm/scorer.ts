@@ -16,6 +16,9 @@ export interface ScoredCandidate {
   item: FeedItem;
   timeDecay: TimeDecayResult;
   isWhitelisted: boolean;
+  /** 保留 L1 阶段产出的额外警示（如 AI 声明 / Markdown 残留 / 高频AI作者） */
+  l1Badges?: DecisionBadge[];
+  l1AiCollapsible?: boolean;
 }
 
 export interface ScorerOptions {
@@ -28,6 +31,9 @@ export interface ScorerOptions {
   batchSize?: number;
   /** 问题详情页模式：保留软广/过时/情绪水贴拦截，但豁免基于首页兴趣匹配度的 minScore 误杀 */
   questionMode?: boolean;
+  /** 每日调用预算校验与用量上报 */
+  budgetCheck?: () => Promise<{ allowed: boolean; used: number; limit: number }>;
+  onUsage?: (usage: { estInputTokens: number; estOutputTokens: number }) => Promise<void>;
 }
 
 export interface ScoreResult {
@@ -45,6 +51,7 @@ export function buildLlmCacheKey(uid: string, updatedTime: number, profileVersio
 export const WHITELIST_BONUS = 8;
 export const EXPLORE_BONUS = 6;
 export const LLM_OUTDATED_WARN_PENALTY = 20;
+export const LLM_AI_SLOP_WARN_PENALTY = 30;
 
 /** 综合排序公式：S = (0.55R + 0.45Q)*10 + B_whitelist - P_decay + ε_explore */
 export function computeFinalScore(params: {
@@ -87,11 +94,26 @@ export function inferTagsFromText(title: string, plainText: string): string[] {
   return tags;
 }
 
+function mergeUniqueBadges(base: DecisionBadge[], extra?: DecisionBadge[]): DecisionBadge[] {
+  if (!extra || extra.length === 0) return base;
+  const seen = new Set(base.map((b) => `${b.variant}:${b.text}`));
+  const out = [...base];
+  for (const b of extra) {
+    const key = `${b.variant}:${b.text}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push(b);
+    }
+  }
+  return out;
+}
+
 export function scoreLocally(
   item: FeedItem,
   timeDecay: TimeDecayResult,
   isWhitelisted: boolean,
   now: number = Date.now(),
+  extra?: { l1Badges?: DecisionBadge[]; l1AiCollapsible?: boolean },
 ): FilterDecision {
   const votes = Math.max(0, item.stats.voteupCount || 0);
   const comments = Math.max(0, item.stats.commentCount || 0);
@@ -116,8 +138,9 @@ export function scoreLocally(
     uid: item.uid,
     passed: true,
     finalScore,
+    isAiCollapsible: extra?.l1AiCollapsible || undefined,
     reason: timeDecay.reason || '本地规则排序',
-    badges,
+    badges: mergeUniqueBadges(badges, extra?.l1Badges),
     authorId: item.author.id,
     authorName: item.author.name,
     authorUrlToken: item.author.urlToken,
@@ -135,16 +158,15 @@ function buildBadges(
   llmScore: LlmItemScore,
   timeDecay: TimeDecayResult,
   isWhitelisted: boolean,
-  extraWarn?: string,
+  extraBadges: DecisionBadge[] = [],
 ): DecisionBadge[] {
   const badges: DecisionBadge[] = [{ text: `⭐ ${(finalScore / 10).toFixed(1)}`, variant: 'score' }];
   for (const tag of (llmScore.tags || []).slice(0, 2)) {
     if (tag) badges.push({ text: `#${tag}`, variant: 'tag' });
   }
   for (const w of timeDecay.warnings) badges.push(w);
-  if (extraWarn) badges.push({ text: extraWarn, variant: 'warn_outdated' });
   if (isWhitelisted) badges.push({ text: '✓ 关注', variant: 'whitelist' });
-  return badges;
+  return mergeUniqueBadges(badges, extraBadges);
 }
 
 function baseDecision(item: FeedItem): Pick<
@@ -180,6 +202,7 @@ export async function scoreCandidates(
   const batchSize = Math.min(20, Math.max(4, opts.batchSize ?? settings.llm.batchSize ?? 12));
   const minScore = settings.llm.minScore ?? 55;
   const outdatedWarnOnly = settings.rules.timeDecayAction === 'warn';
+  const aiSlopWarnOnly = settings.rules.aiSlopAction === 'warn' || Boolean(opts.questionMode);
 
   const scoreByUid = new Map<string, LlmItemScore>();
   const localFallbackUids = new Set<string>();
@@ -222,6 +245,11 @@ export async function scoreCandidates(
         batch.map((c) => c.item),
         opts.profileText,
         now,
+        {
+          compactOutput: settings.llm.compactOutput ?? true,
+          budgetCheck: opts.budgetCheck,
+          onUsage: opts.onUsage,
+        },
       );
       const returned = new Map(scores.map((s) => [s.uid, s]));
       for (const c of batch) {
@@ -259,15 +287,20 @@ export async function scoreCandidates(
     llmScore: LlmItemScore;
     finalScore: number;
     blocked?: { category: FilterDecision['category']; reason: string };
-    warnings: string[];
+    extraBadges: DecisionBadge[];
+    isAiCollapsible: boolean;
   }
   const pending: Pending[] = [];
   for (const cand of candidates) {
     const ls = scoreByUid.get(cand.item.uid);
     if (!ls || localFallbackUids.has(cand.item.uid)) continue;
     const outdatedWarn = ls.isOutdatedTutorial && outdatedWarnOnly;
+    const aiSlopFlag = Boolean(ls.isAiGeneratedSlop);
+    const aiSlopWarn = aiSlopFlag && aiSlopWarnOnly;
     const decayPenalty =
-      (cand.timeDecay.penalty || 0) + (outdatedWarn && cand.timeDecay.penalty === 0 ? LLM_OUTDATED_WARN_PENALTY : 0);
+      (cand.timeDecay.penalty || 0) +
+      (outdatedWarn && cand.timeDecay.penalty === 0 ? LLM_OUTDATED_WARN_PENALTY : 0) +
+      (aiSlopWarn ? LLM_AI_SLOP_WARN_PENALTY : 0);
     const finalScore = computeFinalScore({
       relevanceScore: ls.relevanceScore,
       qualityScore: ls.qualityScore,
@@ -280,20 +313,32 @@ export async function scoreCandidates(
       blocked = { category: 'AD_STEALTH', reason: reason || 'LLM 判定疑似隐性推广' };
     } else if (ls.isOutdatedTutorial && !outdatedWarnOnly) {
       blocked = { category: 'OUTDATED_TUTORIAL', reason: reason || 'LLM 判定内容已过时' };
+    } else if (aiSlopFlag && !aiSlopWarnOnly) {
+      blocked = { category: 'AI_GENERATED_SLOP', reason: reason || 'LLM 判定低质 AI 生成八股文' };
     } else if (ls.isLowValueEmotion) {
       blocked = { category: 'LOW_QUALITY', reason: reason || 'LLM 判定低价值情绪内容' };
     }
-    const warnings: string[] = [];
+    const extraBadges: DecisionBadge[] = [...(cand.l1Badges || [])];
     if (outdatedWarn && !cand.timeDecay.warnings.length) {
-      warnings.push('⚠️ LLM 判定可能过时');
+      extraBadges.push({ text: '⚠️ LLM 判定可能过时', variant: 'warn_outdated' });
     }
-    pending.push({ cand, llmScore: ls, finalScore, blocked, warnings });
+    if (aiSlopFlag) {
+      extraBadges.push({ text: '🤖 疑似AI回答', variant: 'warn_ai' });
+    }
+    pending.push({
+      cand,
+      llmScore: ls,
+      finalScore,
+      blocked,
+      extraBadges,
+      isAiCollapsible: Boolean(cand.l1AiCollapsible || aiSlopFlag),
+    });
   }
 
   // 4. ε_explore: at most 1 cross-domain high-quality item (quality >= 8, relevance in [4, 6])
   let exploreChosen: Pending | null = null;
   for (const p of pending) {
-    if (p.blocked) continue;
+    if (p.blocked || p.isAiCollapsible) continue;
     const ls = p.llmScore;
     if (ls.qualityScore >= 8.0 && ls.relevanceScore >= 4 && ls.relevanceScore <= 6) {
       if (!exploreChosen || ls.qualityScore > exploreChosen.llmScore.qualityScore) {
@@ -308,7 +353,7 @@ export async function scoreCandidates(
   // 5. Build decisions
   const decisionByUid = new Map<string, FilterDecision>();
   for (const p of pending) {
-    const { cand, llmScore, finalScore, blocked } = p;
+    const { cand, llmScore, finalScore, blocked, isAiCollapsible, extraBadges } = p;
     if (blocked) {
       decisionByUid.set(cand.item.uid, {
         ...baseDecision(cand.item),
@@ -317,6 +362,7 @@ export async function scoreCandidates(
         stage: 'L3_LLM',
         category: blocked.category,
         reason: blocked.reason,
+        isAiCollapsible: isAiCollapsible || undefined,
         badges: [],
         llmScore,
       });
@@ -330,12 +376,13 @@ export async function scoreCandidates(
         stage: 'L3_LLM',
         category: 'LOW_QUALITY',
         reason: `综合分 ${finalScore.toFixed(1)} 低于最低分阈值 ${minScore}`,
+        isAiCollapsible: isAiCollapsible || undefined,
         badges: [],
         llmScore,
       });
       continue;
     }
-    if (opts.questionMode && llmScore.qualityScore < 4) {
+    if (opts.questionMode && llmScore.qualityScore < 4 && !isAiCollapsible) {
       decisionByUid.set(cand.item.uid, {
         ...baseDecision(cand.item),
         passed: false,
@@ -352,8 +399,9 @@ export async function scoreCandidates(
       ...baseDecision(cand.item),
       passed: true,
       finalScore,
+      isAiCollapsible: isAiCollapsible || undefined,
       reason: llmScore.reason || '',
-      badges: buildBadges(finalScore, llmScore, cand.timeDecay, cand.isWhitelisted, p.warnings[0]),
+      badges: buildBadges(finalScore, llmScore, cand.timeDecay, cand.isWhitelisted, extraBadges),
       llmScore,
     });
   }
@@ -365,7 +413,12 @@ export async function scoreCandidates(
     if (existing) {
       decisions.push(existing);
     } else {
-      decisions.push(scoreLocally(cand.item, cand.timeDecay, cand.isWhitelisted, now));
+      decisions.push(
+        scoreLocally(cand.item, cand.timeDecay, cand.isWhitelisted, now, {
+          l1Badges: cand.l1Badges,
+          l1AiCollapsible: cand.l1AiCollapsible,
+        }),
+      );
     }
   }
 

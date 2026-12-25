@@ -3,7 +3,7 @@ import type { FeedItem } from '../../types/feed';
 import { buildScoringMessages } from './prompts';
 
 export class LlmError extends Error {
-  code: 'TIMEOUT' | 'HTTP' | 'PARSE' | 'NETWORK' | 'CONFIG';
+  code: 'TIMEOUT' | 'HTTP' | 'PARSE' | 'NETWORK' | 'CONFIG' | 'BUDGET';
   status?: number;
   constructor(code: LlmError['code'], message: string, status?: number) {
     super(message);
@@ -11,6 +11,12 @@ export class LlmError extends Error {
     this.code = code;
     this.status = status;
   }
+}
+
+export interface ScoreBatchOptions {
+  compactOutput?: boolean;
+  budgetCheck?: () => Promise<{ allowed: boolean; used: number; limit: number }>;
+  onUsage?: (usage: { estInputTokens: number; estOutputTokens: number }) => Promise<void>;
 }
 
 export const DEFAULT_LLM_TIMEOUT_MS = 8000;
@@ -121,7 +127,13 @@ function normalizeScoreRecord(raw: any): LlmItemScore | null {
     qualityScore: clampScore(raw.qualityScore ?? raw.quality),
     isStealthAd: raw.isStealthAd === true || raw.isStealthAd === 'true',
     isOutdatedTutorial: raw.isOutdatedTutorial === true || raw.isOutdatedTutorial === 'true',
+    isAiGeneratedSlop:
+      raw.isAiGeneratedSlop === true ||
+      raw.isAiGeneratedSlop === 'true' ||
+      raw.isAiSlop === true ||
+      raw.isAiSlop === 'true',
     isLowValueEmotion: raw.isLowValueEmotion === true || raw.isLowValueEmotion === 'true',
+    source: 'llm_direct',
     tags,
     reason,
   };
@@ -288,10 +300,36 @@ export class LlmClient {
   }
 
   /** 批量给候选条目打分；返回解析后的分数列表（可能少于输入条数，由调用方按 uid 对齐降级） */
-  async scoreBatch(items: FeedItem[], profileText: string, now: number = Date.now()): Promise<LlmItemScore[]> {
+  async scoreBatch(
+    items: FeedItem[],
+    profileText: string,
+    now: number = Date.now(),
+    options: ScoreBatchOptions = {},
+  ): Promise<LlmItemScore[]> {
     if (items.length === 0) return [];
-    const messages = buildScoringMessages(items, profileText, now);
+    if (options.budgetCheck) {
+      const check = await options.budgetCheck();
+      if (!check.allowed) {
+        throw new LlmError(
+          'BUDGET',
+          `已达今日 LLM 调用上限（${check.used}/${check.limit}），已降级本地规则`,
+        );
+      }
+    }
+    const messages = buildScoringMessages(items, profileText, now, options.compactOutput ?? true);
     const content = await this.chat(messages, { temperature: 0.1 });
+    if (options.onUsage) {
+      const inputChars = messages.reduce((sum, m) => sum + m.content.length, 0);
+      const outputChars = content.length;
+      try {
+        await options.onUsage({
+          estInputTokens: Math.max(1, Math.round(inputChars * 0.8)),
+          estOutputTokens: Math.max(1, Math.round(outputChars * 0.8)),
+        });
+      } catch {
+        // budget accounting should never break scoring
+      }
+    }
     const scores = parseLlmScores(content);
     if (scores.length === 0) {
       throw new LlmError('PARSE', 'LLM 返回内容无法解析为评分 JSON');

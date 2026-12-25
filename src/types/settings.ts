@@ -1,4 +1,6 @@
-export type AuthorStatus = 'normal' | 'whitelist' | 'blacklist' | 'auto_banned';
+import type { AiMarkedRecord } from './feed';
+
+export type AuthorStatus = 'normal' | 'whitelist' | 'blacklist' | 'auto_banned' | 'auto_banned_ai';
 
 export interface AuthorProfile {
   authorId: string;
@@ -7,6 +9,8 @@ export interface AuthorProfile {
   headline: string;
   status: AuthorStatus;
   adStrikeCount: number;
+  /** v2.0 新增：AI 灌水回答命中计数（达到阈值触发 auto_banned_ai） */
+  aiStrikeCount?: number;
   createdAt: number;
   updatedAt: number;
   /** 软删除墓碑时间戳（用于多端同步防止旧设备复活已解封作者） */
@@ -30,7 +34,13 @@ export interface LlmConfig {
   outdatedTutorialMode: 'block' | 'warn';
   /** 单次请求批量条数（10~15） */
   batchSize: number;
+  /** v2.0 新增：每日 LLM 批量调用次数上限（0 表示不限制，默认 30） */
+  dailyCallLimit: number;
+  /** v2.0 新增：紧凑输出模式（正常放行条目省略 reason，降低输出 Token） */
+  compactOutput: boolean;
 }
+
+export type OneClickAiAction = 'collapse' | 'hide' | 'badge';
 
 export interface NoiseRules {
   blockExplicitAds: boolean;
@@ -46,6 +56,27 @@ export interface NoiseRules {
   timeDecayAction: 'block' | 'warn';
   blockStealthKeywords: boolean;
   customKeywords: CustomKeywordRule[];
+  /** v2.0 新增：拦截知乎原生“AI 辅助创作/AI 生成”声明内容 */
+  blockNativeAiLabel: boolean;
+  /** v2.0 新增：直接拦截含未清理 Markdown 源码残留的回答（关闭时仅挂警示标） */
+  blockMarkdownLeak: boolean;
+  /** v2.0 新增：启用 AI 批量起号作者连坐（auto_banned_ai） */
+  enableAiAutoBan: boolean;
+  /** v2.0 新增：AI 起号连坐阈值（1~5，默认 2） */
+  aiAutoBanThreshold: number;
+  /** v2.0 新增：点击「一键标 AI」后的默认页面动作 */
+  oneClickAiAction: OneClickAiAction;
+  /** v2.0 新增：LLM 判定为 AI 低质八股文时的处理动作 */
+  aiSlopAction: 'block' | 'warn';
+  /** v2.0 新增：问题详情页自动静默折叠视口下方的 AI 回答 */
+  autoCollapseAiOnQuestionPage: boolean;
+}
+
+export interface DailyBudgetState {
+  date: string;
+  calls: number;
+  estInputTokens: number;
+  estOutputTokens: number;
 }
 
 export interface UserInterestProfile {
@@ -114,6 +145,8 @@ export interface SyncSnapshot {
   profile: UserInterestProfile;
   authors: AuthorProfile[];
   seenItems: SeenSyncItem[];
+  /** v2.0 新增：跨端同步的 AI 回答标记库（含软删除墓碑） */
+  aiMarkedItems?: AiMarkedRecord[];
   exportedAt: number;
 }
 

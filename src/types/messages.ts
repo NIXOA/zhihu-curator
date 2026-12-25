@@ -1,11 +1,12 @@
 import type {
   AuthorProfile,
   AuthorStatus,
+  DailyBudgetState,
   LocalSecrets,
   Settings,
   SyncSnapshot,
 } from './settings';
-import type { DecisionMap, FilterCategory, FilteredLog, FilterStage } from './feed';
+import type { AiMarkedRecord, DecisionMap, FilterCategory, FilteredLog, FilterStage } from './feed';
 
 export const PAGE_MSG_SOURCE = 'zhihu-curator-page';
 export const CS_MSG_SOURCE = 'zhihu-curator-cs';
@@ -189,14 +190,38 @@ export interface SyncNowResponse {
   status?: SyncStatus;
 }
 
+export interface MarkAiAnswerMessage {
+  type: 'MARK_AI_ANSWER';
+  payload: {
+    uid: string;
+    url?: string;
+    title?: string;
+    authorId: string;
+    authorName?: string;
+    authorUrlToken?: string;
+    source?: AiMarkedRecord['source'];
+  };
+}
+
+export interface UnmarkAiAnswerMessage {
+  type: 'UNMARK_AI_ANSWER';
+  payload: {
+    uid: string;
+    rollbackStrike?: boolean;
+  };
+}
+
 export interface ExportData {
   version: 1;
   exportedAt: number;
   settings: Omit<Settings, 'sync'> & { sync?: Settings['sync'] };
   authors: AuthorProfile[];
   seenItems: Array<{ uid: string; seenAt: number }>;
+  aiMarkedItems?: AiMarkedRecord[];
   encryptedApiKey?: string;
 }
+
+export type { DailyBudgetState };
 
 export type SyncProviderName = 'webdav' | 'gist';
 

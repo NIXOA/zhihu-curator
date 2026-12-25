@@ -26,6 +26,7 @@ export function ensureAuthorProfile(
     headline: item.author.headline || '',
     status: 'normal',
     adStrikeCount: business ? 1 : 0,
+    aiStrikeCount: 0,
     createdAt: now,
     updatedAt: now,
     deletedAt: null,
@@ -45,12 +46,59 @@ export function incrementAdStrike(
   const next: AuthorProfile = {
     ...profile,
     adStrikeCount: (profile.adStrikeCount || 0) + 1,
+    aiStrikeCount: profile.aiStrikeCount || 0,
     updatedAt: now,
     deletedAt: null,
   };
   const isProtected = profile.status === 'whitelist' || profile.status === 'blacklist';
   if (!isProtected && rules.enableAutoBan !== false && next.adStrikeCount >= threshold) {
     next.status = 'auto_banned';
+  }
+  return next;
+}
+
+/**
+ * 回答被手动标 AI 或模型判为 AI 灌水八股文时调用：aiStrikeCount += 1；
+ * 达到阈值且非白名单/手动拉黑/带货连坐时，自动置为 auto_banned_ai。
+ */
+export function incrementAiStrike(
+  profile: AuthorProfile,
+  rules: Pick<NoiseRules, 'enableAiAutoBan' | 'aiAutoBanThreshold'>,
+  now: number = Date.now(),
+): AuthorProfile {
+  const threshold = Math.min(5, Math.max(1, Number(rules.aiAutoBanThreshold) || 2));
+  const next: AuthorProfile = {
+    ...profile,
+    adStrikeCount: profile.adStrikeCount || 0,
+    aiStrikeCount: (profile.aiStrikeCount || 0) + 1,
+    updatedAt: now,
+    deletedAt: null,
+  };
+  const isProtected =
+    profile.status === 'whitelist' ||
+    profile.status === 'blacklist' ||
+    profile.status === 'auto_banned';
+  if (!isProtected && rules.enableAiAutoBan !== false && (next.aiStrikeCount || 0) >= threshold) {
+    next.status = 'auto_banned_ai';
+  }
+  return next;
+}
+
+/** 撤销标 AI 时原子回滚作者 aiStrikeCount（若曾因 AI 连坐拉黑且低于阈值则恢复 normal） */
+export function decrementAiStrike(
+  profile: AuthorProfile,
+  rules: Pick<NoiseRules, 'aiAutoBanThreshold'>,
+  now: number = Date.now(),
+): AuthorProfile {
+  const threshold = Math.min(5, Math.max(1, Number(rules.aiAutoBanThreshold) || 2));
+  const nextCount = Math.max(0, (profile.aiStrikeCount || 0) - 1);
+  const next: AuthorProfile = {
+    ...profile,
+    aiStrikeCount: nextCount,
+    updatedAt: now,
+  };
+  if (profile.status === 'auto_banned_ai' && nextCount < threshold) {
+    next.status = 'normal';
   }
   return next;
 }
@@ -127,6 +175,7 @@ export function unbanAuthorProfile(profile: AuthorProfile, now: number = Date.no
     ...profile,
     status: 'normal',
     adStrikeCount: 0,
+    aiStrikeCount: 0,
     deletedAt: now,
     updatedAt: now,
   };

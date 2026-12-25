@@ -39,7 +39,7 @@ export const SYNC_PERIODIC_ALARM = 'zc-periodic-sync';
 let syncing = false;
 
 function remotePartsToSnapshot(remote: ChromeSyncRemote): SyncSnapshot | null {
-  if (!remote.settings && !remote.profile && !remote.authors) return null;
+  if (!remote.settings && !remote.profile && !remote.authors && !remote.aiMarkedItems) return null;
   const now = Date.now();
   return {
     version: 1,
@@ -53,6 +53,7 @@ function remotePartsToSnapshot(remote: ChromeSyncRemote): SyncSnapshot | null {
     profile: remote.profile || { text: '', profileVersion: 0, updatedAt: 0 },
     authors: remote.authors || [],
     seenItems: [],
+    aiMarkedItems: remote.aiMarkedItems || [],
     exportedAt: now,
   };
 }
@@ -62,12 +63,14 @@ export async function buildLocalSnapshot(now: number = Date.now()): Promise<Sync
   const settings = await getSettings(now);
   const authors = await db.listAllAuthors();
   const seen = await db.getSeenItemsSince(now - SEEN_SYNC_DAYS * 86400 * 1000);
+  const aiMarkedItems = await db.listAllAiMarked();
   return {
     version: 1,
     settings: extractSyncableSettings(settings),
     profile: settings.profile,
     authors: authors.map(compactAuthorForSync),
     seenItems: seen.map((s) => ({ uid: s.uid, seenAt: s.seenAt })),
+    aiMarkedItems,
     exportedAt: now,
   };
 }
@@ -92,6 +95,9 @@ export async function applySnapshotLocally(snapshot: SyncSnapshot): Promise<void
   }
   if (snapshot.seenItems.length > 0) {
     await db.markSeen(snapshot.seenItems);
+  }
+  if (snapshot.aiMarkedItems && snapshot.aiMarkedItems.length > 0) {
+    await db.bulkPutAiMarked(snapshot.aiMarkedItems);
   }
 }
 
@@ -203,6 +209,7 @@ export async function syncNow(opts: SyncNowOptions = {}): Promise<SyncNowRespons
           settings: localSnapshot.settings,
           profile: localSnapshot.profile,
           authors: localSnapshot.authors,
+          aiMarkedItems: localSnapshot.aiMarkedItems,
         });
         pushed = true;
       } catch (e) {

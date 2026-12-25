@@ -1,4 +1,5 @@
 import type { ContentType, FeedItem } from '../../types/feed';
+import { detectMarkdownLeak, detectNativeAiLabel } from '../filter/aiDetector';
 
 export const LLM_EXCERPT_HEAD = 250;
 export const LLM_EXCERPT_TAIL = 150;
@@ -402,11 +403,15 @@ export function normalizeFeedEntry(input: unknown): FeedItem {
     ...(thanksRaw !== undefined ? { thanksCount: safeNumber(thanksRaw) } : {}),
   };
 
+  const hasNativeAiLabel = detectNativeAiLabel(target, rawHtml, plainText);
+  const hasMarkdownLeak = detectMarkdownLeak(plainText);
   const flags: FeedItem['flags'] = {
     isAd,
     isPaidOrYanxuan: isYanxuanPaid(target, rawHtml, plainText, authorRaw),
     hasMcnCard: hasMcnCardHtml(rawHtml),
     hasCommerceLink: hasCommerceSignals(rawHtml, plainText),
+    ...(hasNativeAiLabel ? { hasNativeAiLabel: true } : {}),
+    ...(hasMarkdownLeak ? { hasMarkdownLeak: true } : {}),
   };
 
   const url = buildUrl(type, id, target, question, adMeta);

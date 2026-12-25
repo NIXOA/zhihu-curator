@@ -1,4 +1,6 @@
 import type {
+  AiMarkedRecord,
+  DecisionBadge,
   FilterCategory,
   FilterDecision,
   FilteredLog,
@@ -11,6 +13,7 @@ import {
   PAID_WALL_RE,
   YANXUAN_TEXT_RE,
 } from '../adapter/zhihuAdapter';
+import { detectMarkdownLeak, isAiMarkedActive } from './aiDetector';
 import { evaluateTimeDecay, type TimeDecayResult } from './timeDecay';
 
 /** 默认引流/软广高频话术（支持在设置中关闭或通过自定义关键词扩展） */
@@ -22,7 +25,9 @@ export const DEFAULT_STEALTH_REGEX = new RegExp(DEFAULT_STEALTH_PATTERN, 'i');
 export interface L1Context {
   rules: NoiseRules;
   authorStatuses?: Map<string, AuthorStatus> | Record<string, AuthorStatus>;
+  aiMarkedMap?: Map<string, AiMarkedRecord>;
   seenUids?: Set<string>;
+  isQuestionFeed?: boolean;
   now?: number;
 }
 
@@ -90,6 +95,9 @@ export function runL1HardFilter(item: FeedItem, ctx: L1Context): L1Result {
   const timeDecay = evaluateTimeDecay(item, rules, now);
 
   const authorStatus = getAuthorStatus(ctx, item.author.id);
+  const extraBadges: DecisionBadge[] = [];
+  let isAiCollapsible = false;
+
   if (
     authorStatus === 'blacklist' ||
     (authorStatus === 'auto_banned' && rules.enableAutoBan !== false)
@@ -103,6 +111,35 @@ export function runL1HardFilter(item: FeedItem, ctx: L1Context): L1Result {
       ),
       timeDecay,
     };
+  }
+
+  // AI 批量起号连坐：首页 L1 秒拦，问题详情页保留以便防跳屏安全折叠
+  if (authorStatus === 'auto_banned_ai' && rules.enableAiAutoBan !== false) {
+    if (!ctx.isQuestionFeed) {
+      return {
+        decision: makeBlocked(item, 'BLACKLIST_AUTHOR', 'AI 起号自动拉黑', timeDecay),
+        timeDecay,
+      };
+    }
+    isAiCollapsible = true;
+    extraBadges.push({ text: '🤖 高频AI作者', variant: 'warn_ai' });
+  }
+
+  // 0. 已手动标记的 AI 回答（跨页回显）
+  const markedAi = ctx.aiMarkedMap?.get(item.uid);
+  if (isAiMarkedActive(markedAi) && markedAi?.source === 'manual') {
+    if (!ctx.isQuestionFeed && rules.oneClickAiAction !== 'badge') {
+      return {
+        decision: {
+          ...makeBlocked(item, 'AI_GENERATED_SLOP', '已手动标记为 AI 回答', timeDecay),
+          stage: 'USER_MANUAL',
+          isAiCollapsible: true,
+        },
+        timeDecay,
+      };
+    }
+    isAiCollapsible = true;
+    extraBadges.push({ text: '🤖 已标AI', variant: 'warn_ai' });
   }
 
   // 1. 原生广告
@@ -169,6 +206,36 @@ export function runL1HardFilter(item: FeedItem, ctx: L1Context): L1Result {
     };
   }
 
+  // 7.5 知乎原生 AI 声明与未清理 Markdown 源码残留初筛
+  if (item.flags.hasNativeAiLabel) {
+    if (rules.blockNativeAiLabel && !ctx.isQuestionFeed) {
+      return {
+        decision: {
+          ...makeBlocked(item, 'AI_GENERATED_SLOP', '知乎原生 AI 创作声明', timeDecay),
+          isAiCollapsible: true,
+        },
+        timeDecay,
+      };
+    }
+    isAiCollapsible = true;
+    extraBadges.push({ text: '🤖 AI声明', variant: 'warn_ai' });
+  }
+
+  const markdownLeak = item.flags.hasMarkdownLeak || detectMarkdownLeak(item.plainText);
+  if (markdownLeak) {
+    if (rules.blockMarkdownLeak && !ctx.isQuestionFeed) {
+      return {
+        decision: {
+          ...makeBlocked(item, 'AI_GENERATED_SLOP', '疑似 AI 复制粘贴（Markdown 源码残留）', timeDecay),
+          isAiCollapsible: true,
+        },
+        timeDecay,
+      };
+    }
+    isAiCollapsible = true;
+    extraBadges.push({ text: '🤖 疑似AI粘贴', variant: 'warn_ai' });
+  }
+
   // 8. 近期已读去重
   if (ctx.seenUids && ctx.seenUids.has(item.uid)) {
     return { decision: makeBlocked(item, 'DUPLICATE_SEEN', '近期已读内容', timeDecay), timeDecay };
@@ -180,7 +247,8 @@ export function runL1HardFilter(item: FeedItem, ctx: L1Context): L1Result {
       uid: item.uid,
       passed: true,
       finalScore: 0,
-      badges: [...timeDecay.warnings],
+      isAiCollapsible: isAiCollapsible || undefined,
+      badges: [...timeDecay.warnings, ...extraBadges],
       authorId: item.author.id,
       authorName: item.author.name,
       authorUrlToken: item.author.urlToken,

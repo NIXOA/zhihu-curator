@@ -3,14 +3,21 @@ import { createRoot } from 'react-dom/client';
 import type { FilterCategory, FilteredLog } from '../../types/feed';
 import type { TodayStats } from '../../types/messages';
 import type { SessionStats } from '../../storage/sessionState';
-import { isZhihuDarkTheme, onStatsChanged } from './events';
+import {
+  isZhihuDarkTheme,
+  notifyAiReleasedFromDrawer,
+  onAiFoldStateChanged,
+  onStatsChanged,
+} from './events';
+import { getAiFoldState, setAiFoldAll } from '../cardEnhancer';
 import drawerCss from './styles.css?inline';
 
-type TabKey = 'all' | 'ads' | 'outdated' | 'yanxuan' | 'blacklist';
+type TabKey = 'all' | 'ads' | 'ai' | 'outdated' | 'yanxuan' | 'blacklist';
 
 const TABS: Array<{ key: TabKey; label: string; categories?: FilterCategory[] }> = [
   { key: 'all', label: '全部' },
   { key: 'ads', label: '带货广告', categories: ['AD_EXPLICIT', 'AD_COMMERCE_CARD', 'AD_STEALTH'] },
+  { key: 'ai', label: 'AI 回答', categories: ['AI_GENERATED_SLOP'] },
   { key: 'outdated', label: '过时教程', categories: ['OUTDATED_TUTORIAL'] },
   { key: 'yanxuan', label: '盐选低质', categories: ['YANXUAN_PAID', 'LOW_QUALITY'] },
   { key: 'blacklist', label: '黑名单', categories: ['BLACKLIST_AUTHOR', 'BLACKLIST_KEYWORD'] },
@@ -22,6 +29,7 @@ const CATEGORY_LABEL: Record<FilterCategory, string> = {
   AD_STEALTH: '隐性软广',
   YANXUAN_PAID: '盐选付费',
   OUTDATED_TUTORIAL: '过时教程',
+  AI_GENERATED_SLOP: 'AI 回答',
   LOW_QUALITY: '低分/低质',
   BLACKLIST_AUTHOR: '拉黑作者',
   BLACKLIST_KEYWORD: '屏蔽词',
@@ -34,6 +42,7 @@ const CATEGORY_STYLE: Record<FilterCategory, string> = {
   AD_STEALTH: 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-500/15 dark:text-orange-300 dark:border-orange-500/30',
   YANXUAN_PAID: 'bg-violet-50 text-violet-700 border-violet-200 dark:bg-violet-500/15 dark:text-violet-300 dark:border-violet-500/30',
   OUTDATED_TUTORIAL: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30',
+  AI_GENERATED_SLOP: 'bg-pink-50 text-pink-700 border-pink-200 dark:bg-pink-500/15 dark:text-pink-300 dark:border-pink-500/30',
   LOW_QUALITY: 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-700/50 dark:text-slate-300 dark:border-slate-600',
   BLACKLIST_AUTHOR: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-700/50 dark:text-slate-200 dark:border-slate-600',
   BLACKLIST_KEYWORD: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-700/50 dark:text-slate-200 dark:border-slate-600',
@@ -43,7 +52,9 @@ const CATEGORY_STYLE: Record<FilterCategory, string> = {
 const STAGE_LABEL: Record<string, string> = {
   L1_HARD: 'L1 硬过滤',
   L2_AUTOBAN: 'L2 Auto-Ban',
+  L2_LOCAL_ML: 'L2 本机判别',
   L3_LLM: 'L3 LLM',
+  USER_MANUAL: '手动标 AI',
 };
 
 interface StatsResponse {
@@ -60,6 +71,7 @@ function emptyCats(): Record<FilterCategory, number> {
     AD_STEALTH: 0,
     YANXUAN_PAID: 0,
     OUTDATED_TUTORIAL: 0,
+    AI_GENERATED_SLOP: 0,
     LOW_QUALITY: 0,
     BLACKLIST_AUTHOR: 0,
     BLACKLIST_KEYWORD: 0,
@@ -142,6 +154,10 @@ export function FloatingDrawer(): React.ReactElement {
   const [busyUid, setBusyUid] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [aiFoldState, setAiFoldState] = useState<{ folded: boolean; count: number; isQuestionPage: boolean }>(() => {
+    const s = getAiFoldState();
+    return { folded: s.folded, count: 0, isQuestionPage: s.isQuestionPage };
+  });
 
   const showToast = useCallback((text: string) => {
     setToast(text);
@@ -175,12 +191,14 @@ export function FloatingDrawer(): React.ReactElement {
       void fetchStats();
       void fetchLogs();
     });
+    const offFold = onAiFoldStateChanged((st) => setAiFoldState(st));
     const onRevision = () => {
       showToast('已累计 30 条强反馈，可前往设置页增量更新兴趣画像');
     };
     window.addEventListener('zc:revision-due', onRevision);
     return () => {
       off();
+      offFold();
       window.removeEventListener('zc:revision-due', onRevision);
     };
   }, [fetchStats, fetchLogs, showToast]);
@@ -214,6 +232,7 @@ export function FloatingDrawer(): React.ReactElement {
 
   const adsCount =
     effectiveStats.cats.AD_EXPLICIT + effectiveStats.cats.AD_COMMERCE_CARD + effectiveStats.cats.AD_STEALTH;
+  const aiCount = effectiveStats.cats.AI_GENERATED_SLOP || 0;
   const oldCount = effectiveStats.cats.OUTDATED_TUTORIAL;
   const lowCount = effectiveStats.cats.YANXUAN_PAID + effectiveStats.cats.LOW_QUALITY;
 
@@ -234,7 +253,12 @@ export function FloatingDrawer(): React.ReactElement {
       setBusyUid(null);
       if (res?.ok) {
         setLogs((prev) => prev.filter((l) => l.uid !== log.uid));
-        showToast('已误杀放行，并记为正反馈');
+        if (log.category === 'AI_GENERATED_SLOP') {
+          notifyAiReleasedFromDrawer(log.uid);
+          showToast('已取消 AI 标记并放行');
+        } else {
+          showToast('已误杀放行，并记为正反馈');
+        }
         void fetchStats();
         if (res.revisionDue) showToast('已累计 30 条反馈，可前往设置页增量修订画像');
       } else {
@@ -276,37 +300,62 @@ export function FloatingDrawer(): React.ReactElement {
           '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif',
       }}
     >
-      {/* Floating capsule */}
-      <button
-        type="button"
-        data-zc-capsule
-        onClick={() => {
-          setOpen((v) => !v);
-          if (!open) {
-            void fetchStats();
-            void fetchLogs();
-          }
-        }}
-        className="pointer-events-auto fixed bottom-5 right-5 z-10 flex items-center gap-2 rounded-full border border-white/20 bg-gradient-to-r from-indigo-600 via-violet-600 to-purple-600 px-4 py-2.5 text-[13px] font-semibold text-white shadow-[0_10px_30px_-6px_rgba(79,70,229,0.65)] ring-1 ring-black/5 transition hover:scale-[1.02] hover:shadow-[0_14px_36px_-6px_rgba(79,70,229,0.8)] active:scale-[0.99]"
-        title={effectiveStats.llmDegraded ? `LLM 已降级：${effectiveStats.llmDegradedReason || '本地规则排序中'}` : '打开拦截回收站'}
-      >
-        <span className="text-[15px] leading-none">🛡️</span>
-        <span className="leading-none">已拦 {effectiveStats.total}</span>
-        <span className="rounded-full bg-white/20 px-2 py-1 text-[11px] font-medium leading-none">
-          广{adsCount} · 旧{oldCount} · 低{lowCount}
-        </span>
-        {effectiveStats.llmDegraded && (
-          <span
-            data-zc-degraded-dot
-            className="ml-0.5 inline-block h-2 w-2 rounded-full bg-amber-300 ring-2 ring-amber-300/40"
-          />
+      {/* Floating capsules */}
+      <div className="pointer-events-none fixed bottom-5 right-5 z-10 flex items-center gap-2">
+        {(aiFoldState.isQuestionPage || aiFoldState.count > 0) && (
+          <button
+            type="button"
+            data-zc-ai-fold-toggle
+            onClick={() => {
+              const next = !aiFoldState.folded;
+              setAiFoldAll(next);
+              showToast(next ? '已一键折叠本页 AI 回答' : '已展开本页 AI 回答');
+            }}
+            className={`pointer-events-auto flex items-center gap-1.5 rounded-full border px-3.5 py-2.5 text-[12px] font-semibold shadow-lg transition hover:scale-[1.02] active:scale-[0.99] ${
+              aiFoldState.folded
+                ? 'border-pink-400/50 bg-pink-600 text-white shadow-pink-600/35'
+                : 'border-slate-200 bg-white/95 text-slate-700 hover:border-pink-300 hover:text-pink-700 dark:border-slate-700 dark:bg-slate-800/95 dark:text-slate-200'
+            }`}
+            title="一键折叠或展开当前页识别/标记的 AI 回答"
+          >
+            <span>🤖</span>
+            <span>{aiFoldState.folded ? '已折AI' : '折叠AI'}</span>
+            <span className="rounded-full bg-black/15 px-1.5 py-0.5 text-[10px] leading-none">
+              {aiFoldState.count}
+            </span>
+          </button>
         )}
-        {cooldownUntil > Date.now() && (
-          <span className="rounded-full bg-amber-400/90 px-1.5 py-0.5 text-[10px] font-bold text-amber-950" title="知乎接口风控冷却中">
-            冷却
+        <button
+          type="button"
+          data-zc-capsule
+          onClick={() => {
+            setOpen((v) => !v);
+            if (!open) {
+              void fetchStats();
+              void fetchLogs();
+            }
+          }}
+          className="pointer-events-auto flex items-center gap-2 rounded-full border border-white/20 bg-gradient-to-r from-indigo-600 via-violet-600 to-purple-600 px-4 py-2.5 text-[13px] font-semibold text-white shadow-[0_10px_30px_-6px_rgba(79,70,229,0.65)] ring-1 ring-black/5 transition hover:scale-[1.02] hover:shadow-[0_14px_36px_-6px_rgba(79,70,229,0.8)] active:scale-[0.99]"
+          title={effectiveStats.llmDegraded ? `LLM 已降级：${effectiveStats.llmDegradedReason || '本地规则排序中'}` : '打开拦截回收站'}
+        >
+          <span className="text-[15px] leading-none">🛡️</span>
+          <span className="leading-none">已拦 {effectiveStats.total}</span>
+          <span className="rounded-full bg-white/20 px-2 py-1 text-[11px] font-medium leading-none">
+            广{adsCount} · AI{aiCount} · 旧{oldCount} · 低{lowCount}
           </span>
-        )}
-      </button>
+          {effectiveStats.llmDegraded && (
+            <span
+              data-zc-degraded-dot
+              className="ml-0.5 inline-block h-2 w-2 rounded-full bg-amber-300 ring-2 ring-amber-300/40"
+            />
+          )}
+          {cooldownUntil > Date.now() && (
+            <span className="rounded-full bg-amber-400/90 px-1.5 py-0.5 text-[10px] font-bold text-amber-950" title="知乎接口风控冷却中">
+              冷却
+            </span>
+          )}
+        </button>
+      </div>
 
       {/* Backdrop */}
       <div
@@ -365,18 +414,22 @@ export function FloatingDrawer(): React.ReactElement {
             </div>
           </div>
           {/* Mini stat cards */}
-          <div className="mt-4 grid grid-cols-3 gap-2">
-            <div className="rounded-xl bg-white/12 px-3 py-2 ring-1 ring-white/15">
-              <div className="text-[11px] text-indigo-100/80">带货广告</div>
-              <div className="mt-0.5 text-lg font-bold leading-none">{adsCount}</div>
+          <div className="mt-4 grid grid-cols-4 gap-2">
+            <div className="rounded-xl bg-white/12 px-2.5 py-2 ring-1 ring-white/15">
+              <div className="text-[10px] text-indigo-100/80">带货广告</div>
+              <div className="mt-0.5 text-base font-bold leading-none">{adsCount}</div>
             </div>
-            <div className="rounded-xl bg-white/12 px-3 py-2 ring-1 ring-white/15">
-              <div className="text-[11px] text-indigo-100/80">过时教程</div>
-              <div className="mt-0.5 text-lg font-bold leading-none">{oldCount}</div>
+            <div className="rounded-xl bg-white/12 px-2.5 py-2 ring-1 ring-white/15">
+              <div className="text-[10px] text-indigo-100/80">AI 回答</div>
+              <div className="mt-0.5 text-base font-bold leading-none">{aiCount}</div>
             </div>
-            <div className="rounded-xl bg-white/12 px-3 py-2 ring-1 ring-white/15">
-              <div className="text-[11px] text-indigo-100/80">盐选/低质</div>
-              <div className="mt-0.5 text-lg font-bold leading-none">{lowCount}</div>
+            <div className="rounded-xl bg-white/12 px-2.5 py-2 ring-1 ring-white/15">
+              <div className="text-[10px] text-indigo-100/80">过时教程</div>
+              <div className="mt-0.5 text-base font-bold leading-none">{oldCount}</div>
+            </div>
+            <div className="rounded-xl bg-white/12 px-2.5 py-2 ring-1 ring-white/15">
+              <div className="text-[10px] text-indigo-100/80">盐选/低质</div>
+              <div className="mt-0.5 text-base font-bold leading-none">{lowCount}</div>
             </div>
           </div>
         </div>
@@ -488,7 +541,7 @@ export function FloatingDrawer(): React.ReactElement {
                         onClick={() => void handleRelease(log)}
                         className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300 dark:hover:bg-emerald-500/20"
                       >
-                        误杀放行
+                        {log.category === 'AI_GENERATED_SLOP' ? '取消AI标记并放行' : '误杀放行'}
                       </button>
                       {allowBlockAuthor && (
                         <button

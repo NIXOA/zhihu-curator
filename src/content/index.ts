@@ -6,7 +6,7 @@ import {
   type FeedInterceptRequest,
   type ProcessFeedResult,
 } from '../types/messages';
-import { initCardEnhancer, setDecisions } from './cardEnhancer';
+import { initAiPageState, initCardEnhancer, setDecisions } from './cardEnhancer';
 import { initBehaviorTracker } from './behaviorTracker';
 import { runSsrFallback } from './ssrFallback';
 import { mountFloatingDrawer } from './ui/FloatingDrawer';
@@ -166,6 +166,26 @@ function init(): void {
 
   try {
     initCardEnhancer();
+  } catch {
+    // ignore
+  }
+  try {
+    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+      chrome.runtime
+        .sendMessage({ type: 'GET_AI_PAGE_STATE' })
+        .then((res: any) => {
+          if (res?.ok) {
+            initAiPageState({
+              markedUids: Array.isArray(res.markedUids) ? res.markedUids : [],
+              manualMarkedUids: Array.isArray(res.manualMarkedUids) ? res.manualMarkedUids : [],
+              autoBannedAiAuthors: Array.isArray(res.autoBannedAiAuthors) ? res.autoBannedAiAuthors : [],
+              oneClickAiAction: res.oneClickAiAction || 'collapse',
+              autoCollapseAiOnQuestionPage: res.autoCollapseAiOnQuestionPage !== false,
+            });
+          }
+        })
+        .catch(() => {});
+    }
   } catch {
     // ignore
   }

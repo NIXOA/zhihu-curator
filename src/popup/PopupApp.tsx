@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import type { AccountSyncStats, Settings } from '../types/settings';
+import type { AccountSyncStats, DailyBudgetState, Settings } from '../types/settings';
 import type { SyncStatus, TodayStats } from '../types/messages';
 import type { SessionStats } from '../storage/sessionState';
 
@@ -10,6 +10,7 @@ interface PopupState {
   syncStatus: SyncStatus;
   revisionDue: boolean;
   accountStats: AccountSyncStats | null;
+  dailyBudget: DailyBudgetState | null;
 }
 
 async function send<T = any>(msg: Record<string, unknown>): Promise<T> {
@@ -53,6 +54,7 @@ export function PopupApp(): React.ReactElement {
         syncStatus: res.syncStatus,
         revisionDue: Boolean(res.revisionDue),
         accountStats: res.accountStats || null,
+        dailyBudget: res.dailyBudget || null,
       });
       setError(null);
     } else {
@@ -103,11 +105,12 @@ export function PopupApp(): React.ReactElement {
     );
   }
 
-  const { settings, today, sessionStats, syncStatus } = state;
+  const { settings, today, sessionStats, syncStatus, dailyBudget } = state;
   const ads =
     (today.byCategory.AD_EXPLICIT || 0) +
     (today.byCategory.AD_COMMERCE_CARD || 0) +
     (today.byCategory.AD_STEALTH || 0);
+  const aiSlop = today.byCategory.AI_GENERATED_SLOP || 0;
   const outdated = today.byCategory.OUTDATED_TUTORIAL || 0;
   const yanxuanLow = (today.byCategory.YANXUAN_PAID || 0) + (today.byCategory.LOW_QUALITY || 0);
   const blacklist =
@@ -116,6 +119,7 @@ export function PopupApp(): React.ReactElement {
     (today.byCategory.DUPLICATE_SEEN || 0);
   const breakdown = [
     { label: '带货广告', value: ads, bar: 'bg-rose-500', chip: 'bg-rose-50 text-rose-600' },
+    { label: 'AI 回答', value: aiSlop, bar: 'bg-pink-500', chip: 'bg-pink-50 text-pink-600' },
     { label: '过时教程', value: outdated, bar: 'bg-amber-500', chip: 'bg-amber-50 text-amber-600' },
     { label: '盐选低质', value: yanxuanLow, bar: 'bg-violet-500', chip: 'bg-violet-50 text-violet-600' },
     { label: '黑名单/去重', value: blacklist, bar: 'bg-slate-400', chip: 'bg-slate-100 text-slate-600' },
@@ -145,7 +149,7 @@ export function PopupApp(): React.ReactElement {
             <img src="../icons/icon128.png" alt="" className="h-10 w-10 rounded-xl shadow-md" />
             <div>
               <div className="text-[15px] font-extrabold tracking-tight">Zhihu Curator</div>
-              <div className="text-[11px] text-indigo-100/85">知乎自定义推荐算法 · v1.0</div>
+              <div className="text-[11px] text-indigo-100/85">知乎自定义推荐算法 · v2.0</div>
             </div>
           </div>
           <button
@@ -172,8 +176,13 @@ export function PopupApp(): React.ReactElement {
             {settings.enabled ? '运行中' : '已暂停'}
           </span>
           <span className="rounded-full bg-white/15 px-2 py-1">
-            {settings.llm.enabled ? `L3 · ${settings.llm.model.slice(0, 18)}` : 'L1+L2 本地规则'}
+            {settings.llm.enabled ? `L3 · ${settings.llm.model.slice(0, 16)}` : 'L1+L2 本地规则'}
           </span>
+          {settings.llm.enabled && settings.llm.dailyCallLimit > 0 && (
+            <span className="rounded-full bg-white/15 px-2 py-1 tabular-nums">
+              预算 {dailyBudget?.calls ?? 0}/{settings.llm.dailyCallLimit}
+            </span>
+          )}
           {state.revisionDue && (
             <span className="rounded-full bg-amber-300 px-2 py-1 font-bold text-amber-950">画像待更新</span>
           )}

@@ -5,9 +5,11 @@ import type {
   AuthorProfile,
   AuthorStatus,
   CustomKeywordRule,
+  DailyBudgetState,
   LlmConfig,
   LocalSecrets,
   NoiseRules,
+  OneClickAiAction,
   Settings,
   SyncSettings,
   WebDavConfig,
@@ -258,7 +260,8 @@ function StatusBadge({
 }): React.ReactElement {
   const map: Record<AuthorStatus, { label: string; cls: string }> = {
     blacklist: { label: '手动拉黑', cls: 'bg-rose-50 text-rose-700 border-rose-200' },
-    auto_banned: { label: 'Auto-Ban', cls: 'bg-orange-50 text-orange-700 border-orange-200' },
+    auto_banned: { label: 'Auto-Ban 营销号', cls: 'bg-orange-50 text-orange-700 border-orange-200' },
+    auto_banned_ai: { label: 'AI起号拉黑', cls: 'bg-pink-50 text-pink-700 border-pink-200' },
     whitelist: { label: '白名单', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
     normal: { label: '正常', cls: 'bg-slate-100 text-slate-600 border-slate-200' },
   };
@@ -323,6 +326,7 @@ const LLM_PRESETS = [
 function LlmPanel({
   settings,
   secrets,
+  dailyBudget,
   commit,
   commitSecrets,
   saveNow,
@@ -331,6 +335,7 @@ function LlmPanel({
 }: {
   settings: Settings;
   secrets: LocalSecrets;
+  dailyBudget: DailyBudgetState | null;
   commit: CommitSettings;
   commitSecrets: CommitSecrets;
   saveNow: () => Promise<void>;
@@ -564,27 +569,61 @@ function LlmPanel({
           }
         />
         {advancedOpen && (
-          <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-            <RangeField
-              label="最低展示分门槛"
-              desc="综合分 S_final 低于该值的条目将判定为低质并进入拦截回收站。"
-              value={llm.minScore}
-              min={0}
-              max={90}
-              suffix=" 分"
-              onChange={(v) => updateLlm({ minScore: v })}
-              testId="llm-min-score"
-            />
-            <RangeField
-              label="单批候选条数"
-              desc="每次批量发送给 LLM 的候选数量（建议 10~15 条），单条约 160~220 tokens。"
-              value={llm.batchSize}
-              min={4}
-              max={20}
-              suffix=" 条"
-              onChange={(v) => updateLlm({ batchSize: v })}
-              testId="llm-batch-size"
-            />
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
+              <RangeField
+                label="最低展示分门槛"
+                desc="综合分 S_final 低于该值的条目将判定为低质并进入拦截回收站。"
+                value={llm.minScore}
+                min={0}
+                max={90}
+                suffix=" 分"
+                onChange={(v) => updateLlm({ minScore: v })}
+                testId="llm-min-score"
+              />
+              <RangeField
+                label="单批候选条数"
+                desc="每次批量发送给 LLM 的候选数量（建议 10~15 条），单条约 160~220 tokens。"
+                value={llm.batchSize}
+                min={4}
+                max={20}
+                suffix=" 条"
+                onChange={(v) => updateLlm({ batchSize: v })}
+                testId="llm-batch-size"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 gap-6 border-t border-slate-100 pt-5 md:grid-cols-2">
+              <div>
+                <RangeField
+                  label="每日调用预算硬熔断（0 = 不限）"
+                  desc="达到当日批量调用上限后自动无缝降级本地规则，杜绝 API 费用失控。"
+                  value={llm.dailyCallLimit ?? 30}
+                  min={0}
+                  max={200}
+                  step={5}
+                  suffix=" 次/天"
+                  onChange={(v) => updateLlm({ dailyCallLimit: v })}
+                  testId="llm-daily-budget"
+                />
+                {dailyBudget && (
+                  <div className="mt-2 text-[11px] text-slate-500">
+                    今日已用：<span className="font-semibold text-indigo-700">{dailyBudget.calls}</span>
+                    {llm.dailyCallLimit > 0 ? ` / ${llm.dailyCallLimit} 次` : ' 次（不限）'}
+                    {' · '}估算约 {Math.round((dailyBudget.estInputTokens + dailyBudget.estOutputTokens) / 1000)}K tokens
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-col justify-center rounded-xl border border-slate-100 bg-slate-50/70 px-4 py-2">
+                <SwitchRow
+                  title="紧凑输出省 Token 模式"
+                  desc="正常放行条目省略评语 reason，仅拦截/警示时输出原因，输出 Token 约省 40%~50%。"
+                  checked={llm.compactOutput ?? true}
+                  onChange={(v) => updateLlm({ compactOutput: v })}
+                  testId="llm-compact-output"
+                />
+              </div>
+            </div>
           </div>
         )}
         <div className="mt-5 grid grid-cols-1 gap-3 rounded-xl border border-slate-100 bg-slate-50/70 p-4 text-xs text-slate-600 md:grid-cols-3">
@@ -1059,6 +1098,108 @@ function RulesPanel({
 
       <Card>
         <SectionTitle
+          title="🤖 AI 回答全链路治理（v2.0）"
+          subtitle="覆盖原生 AI 声明、未清理 Markdown 残留、一键标记 AI 回答（跨页回显 + 5 秒撤销）、问题页防跳屏折叠与 AI 批量起号作者连坐。"
+        />
+        <div className="divide-y divide-slate-100">
+          <SwitchRow
+            title="拦截知乎原生 AI 创作声明"
+            desc="首页自动拦截带「包含 AI 辅助创作 / 内容由 AI 生成」声明的回答，问题详情页默认打标并支持折叠"
+            checked={rules.blockNativeAiLabel}
+            onChange={(v) => updateRules({ blockNativeAiLabel: v })}
+            testId="rule-native-ai"
+          />
+          <SwitchRow
+            title="直接拦截未清理 Markdown 源码残留"
+            desc="关闭时仅挂「🤖 疑似AI粘贴」警示标与支持折叠；开启后首页直接拦截正文高频残留 **粗体** / ### 标题的回答"
+            checked={rules.blockMarkdownLeak}
+            onChange={(v) => updateRules({ blockMarkdownLeak: v })}
+            testId="rule-markdown-leak"
+          />
+          <SwitchRow
+            title="问题详情页自动静默折叠视口下方 AI 回答"
+            desc="绝不突然折叠当前正在阅读的回答导致跳屏；向下滚动时下方 AI 回答已自动收起为单行灰条"
+            checked={rules.autoCollapseAiOnQuestionPage}
+            onChange={(v) => updateRules({ autoCollapseAiOnQuestionPage: v })}
+            testId="rule-ai-autocollapse"
+          />
+          <SwitchRow
+            title="启用 AI 批量起号自动连坐（auto_banned_ai）"
+            desc="同一作者累计被手动标 AI 或被模型判定为 AI 灌水八股文达到阈值后自动拉黑（白名单豁免）"
+            checked={rules.enableAiAutoBan}
+            onChange={(v) => updateRules({ enableAiAutoBan: v })}
+            testId="rule-ai-autoban"
+          />
+        </div>
+        <div className="mt-4 grid grid-cols-1 gap-6 border-t border-slate-100 pt-4 md:grid-cols-2">
+          <RangeField
+            label="AI 起号自动拉黑阈值"
+            desc="同一位作者累计被标记/识别为 AI 灌水回答达到该次数即自动拉黑"
+            value={rules.aiAutoBanThreshold}
+            min={1}
+            max={5}
+            suffix=" 次"
+            onChange={(v) => updateRules({ aiAutoBanThreshold: v })}
+            testId="rule-ai-autoban-threshold"
+          />
+          <div className="space-y-4">
+            <div>
+              <div className="text-sm font-semibold text-slate-800">点击「🤖 标记AI」默认页面动作</div>
+              <div className="mt-2 inline-flex rounded-xl border border-slate-200 bg-slate-100/70 p-1">
+                {(
+                  [
+                    { key: 'collapse', label: '原地折叠灰条' },
+                    { key: 'hide', label: '隐藏入回收站' },
+                    { key: 'badge', label: '原地置灰打标' },
+                  ] as Array<{ key: OneClickAiAction; label: string }>
+                ).map((opt) => {
+                  const active = rules.oneClickAiAction === opt.key;
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => updateRules({ oneClickAiAction: opt.key })}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                        active ? 'bg-white text-pink-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div>
+              <div className="text-sm font-semibold text-slate-800">LLM 判定 AI 八股文动作（首页）</div>
+              <div className="mt-2 inline-flex rounded-xl border border-slate-200 bg-slate-100/70 p-1">
+                {(
+                  [
+                    { key: 'block', label: '直接拦截' },
+                    { key: 'warn', label: '降权打标' },
+                  ] as const
+                ).map((opt) => {
+                  const active = rules.aiSlopAction === opt.key;
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => updateRules({ aiSlopAction: opt.key })}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                        active ? 'bg-white text-pink-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      </Card>
+
+      <Card>
+        <SectionTitle
           title="L2 营销号连坐（Auto-Ban）"
           subtitle="当作者内容命中好物卡片 / 隐性软广时累计带货计数；简介含「商务合作 / VX / 公众号 / 好物推荐官」等导流特征首次入库 +1。"
         />
@@ -1267,9 +1408,13 @@ function AuthorsPanel({
 
   const filtered = useMemo(() => {
     let list = authors;
-    if (filter === 'blocked') list = list.filter((a) => a.status === 'blacklist' || a.status === 'auto_banned');
-    else if (filter === 'auto_banned') list = list.filter((a) => a.status === 'auto_banned');
-    else if (filter === 'whitelist') list = list.filter((a) => a.status === 'whitelist');
+    if (filter === 'blocked') {
+      list = list.filter((a) => a.status === 'blacklist' || a.status === 'auto_banned' || a.status === 'auto_banned_ai');
+    } else if (filter === 'auto_banned') {
+      list = list.filter((a) => a.status === 'auto_banned' || a.status === 'auto_banned_ai');
+    } else if (filter === 'whitelist') {
+      list = list.filter((a) => a.status === 'whitelist');
+    }
     if (search.trim()) {
       const q = search.trim().toLowerCase();
       list = list.filter(
@@ -1310,8 +1455,8 @@ function AuthorsPanel({
   };
 
   const counts = {
-    blocked: authors.filter((a) => a.status === 'blacklist' || a.status === 'auto_banned').length,
-    auto: authors.filter((a) => a.status === 'auto_banned').length,
+    blocked: authors.filter((a) => a.status === 'blacklist' || a.status === 'auto_banned' || a.status === 'auto_banned_ai').length,
+    auto: authors.filter((a) => a.status === 'auto_banned' || a.status === 'auto_banned_ai').length,
     whitelist: authors.filter((a) => a.status === 'whitelist').length,
     all: authors.length,
   };
@@ -1411,12 +1556,16 @@ function AuthorsPanel({
                         带货命中 {a.adStrikeCount} 次
                       </span>
                       <span>·</span>
+                      <span className={(a.aiStrikeCount || 0) > 0 ? 'font-semibold text-pink-600' : ''}>
+                        AI 命中 {a.aiStrikeCount || 0} 次
+                      </span>
+                      <span>·</span>
                       <span>更新于 {formatDateTime(a.updatedAt)}</span>
                       {typeof a.deletedAt === 'number' && a.deletedAt > 0 && <span>· 已软删除墓碑</span>}
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
-                    {a.status === 'blacklist' || a.status === 'auto_banned' ? (
+                    {a.status === 'blacklist' || a.status === 'auto_banned' || a.status === 'auto_banned_ai' ? (
                       <>
                         <button
                           type="button"
@@ -2046,6 +2195,7 @@ export function OptionsApp(): React.ReactElement {
   const [hasEncryptedApiKey, setHasEncryptedApiKey] = useState(false);
   const [profileRevisionDue, setProfileRevisionDue] = useState(false);
   const [accountStats, setAccountStats] = useState<AccountSyncStats | null>(null);
+  const [dailyBudget, setDailyBudget] = useState<DailyBudgetState | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
   const [draftProfile, setDraftProfile] = useState('');
   const profileDirtyRef = useRef(false);
@@ -2081,6 +2231,7 @@ export function OptionsApp(): React.ReactElement {
       setHasEncryptedApiKey(Boolean(res.hasEncryptedApiKey));
       setProfileRevisionDue(Boolean(res.profileRevisionDue));
       setAccountStats(res.accountStats || null);
+      setDailyBudget(res.dailyBudget || null);
       if (!profileDirtyRef.current) setDraftProfile(res.settings.profile.text || '');
     }
     if (st?.ok && st.status) setSyncStatus(st.status);
@@ -2237,7 +2388,7 @@ export function OptionsApp(): React.ReactElement {
             <img src="../icons/icon128.png" alt="Zhihu Curator" className="h-10 w-10 rounded-xl shadow-md shadow-indigo-500/20" />
             <div>
               <div className="text-[15px] font-extrabold tracking-tight text-slate-900">Zhihu Curator</div>
-              <div className="text-[11px] font-medium text-slate-400">自定义推荐算法 v1.0</div>
+              <div className="text-[11px] font-medium text-slate-400">自定义推荐算法 v2.0</div>
             </div>
           </div>
           <nav className="flex-1 space-y-1 px-3">
@@ -2340,6 +2491,7 @@ export function OptionsApp(): React.ReactElement {
               <LlmPanel
                 settings={settings}
                 secrets={secrets}
+                dailyBudget={dailyBudget}
                 commit={commit}
                 commitSecrets={commitSecrets}
                 saveNow={saveNow}

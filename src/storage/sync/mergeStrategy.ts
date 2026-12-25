@@ -1,3 +1,4 @@
+import type { AiMarkedRecord } from '../../types/feed';
 import type {
   AuthorProfile,
   SyncableSettings,
@@ -69,12 +70,16 @@ export function mergeAuthorProfile(local: AuthorProfile, remote: AuthorProfile):
   const merged: AuthorProfile = { ...winner };
   if (isTombstone(winner)) {
     merged.adStrikeCount = 0;
+    merged.aiStrikeCount = 0;
   } else {
     merged.adStrikeCount = Math.max(
       local.adStrikeCount || 0,
       remote.adStrikeCount || 0,
     );
-    // If the other side has a newer non-deleted record? winner is newer anyway.
+    merged.aiStrikeCount = Math.max(
+      local.aiStrikeCount || 0,
+      remote.aiStrikeCount || 0,
+    );
   }
   // Preserve informative fields if winner lacks them
   if (!merged.urlToken) merged.urlToken = local.urlToken || remote.urlToken || '';
@@ -131,6 +136,54 @@ export function mergeSeenItems(
     .map(([uid, seenAt]) => ({ uid, seenAt }));
 }
 
+/**
+ * AI 回答标记记录按 uid 合并：
+ * - 以 max(updatedAt, deletedAt, markedAt) 作为有效时间，较新者胜出；
+ * - 时间相等时墓碑（软删除撤销）优先，防止旧设备复活已撤销的 AI 标记。
+ */
+export function mergeAiMarkedItems(
+  local: AiMarkedRecord[] | undefined,
+  remote: AiMarkedRecord[] | undefined,
+): AiMarkedRecord[] {
+  const effectiveTime = (r: AiMarkedRecord): number =>
+    Math.max(
+      typeof r.deletedAt === 'number' ? r.deletedAt : 0,
+      typeof r.updatedAt === 'number' ? r.updatedAt : 0,
+      typeof r.markedAt === 'number' ? r.markedAt : 0,
+    );
+  const isDeleted = (r: AiMarkedRecord): boolean =>
+    typeof r.deletedAt === 'number' && r.deletedAt > 0;
+
+  const map = new Map<string, AiMarkedRecord>();
+  const upsert = (rec: AiMarkedRecord) => {
+    if (!rec || !rec.uid) return;
+    const prev = map.get(rec.uid);
+    if (!prev) {
+      map.set(rec.uid, { ...rec });
+      return;
+    }
+    const pTime = effectiveTime(prev);
+    const rTime = effectiveTime(rec);
+    let winner: AiMarkedRecord;
+    if (rTime > pTime) winner = rec;
+    else if (pTime > rTime) winner = prev;
+    else if (isDeleted(rec) && !isDeleted(prev)) winner = rec;
+    else winner = prev;
+    map.set(rec.uid, {
+      ...winner,
+      title: winner.title || prev.title || rec.title || '',
+      url: winner.url || prev.url || rec.url || '',
+      authorId: winner.authorId || prev.authorId || rec.authorId || '',
+      authorName: winner.authorName || prev.authorName || rec.authorName || '',
+      authorUrlToken: winner.authorUrlToken || prev.authorUrlToken || rec.authorUrlToken || '',
+    });
+  };
+
+  for (const r of local || []) upsert(r);
+  for (const r of remote || []) upsert(r);
+  return Array.from(map.values()).sort((a, b) => (b.updatedAt || b.markedAt) - (a.updatedAt || a.markedAt));
+}
+
 export function mergeSnapshots(
   local: SyncSnapshot,
   remote: SyncSnapshot | null | undefined,
@@ -143,6 +196,7 @@ export function mergeSnapshots(
       profile: local.profile,
       authors: local.authors,
       seenItems: mergeSeenItems(local.seenItems, [], now),
+      aiMarkedItems: mergeAiMarkedItems(local.aiMarkedItems, []),
       exportedAt: now,
     };
   }
@@ -152,6 +206,7 @@ export function mergeSnapshots(
     profile: mergeProfile(local.profile, remote.profile),
     authors: mergeAuthors(local.authors, remote.authors),
     seenItems: mergeSeenItems(local.seenItems, remote.seenItems, now),
+    aiMarkedItems: mergeAiMarkedItems(local.aiMarkedItems, remote.aiMarkedItems),
     exportedAt: now,
   };
 }
@@ -165,6 +220,7 @@ export function compactAuthorForSync(a: AuthorProfile): AuthorProfile {
     headline: a.headline || '',
     status: a.status,
     adStrikeCount: a.adStrikeCount || 0,
+    aiStrikeCount: a.aiStrikeCount || 0,
     createdAt: a.createdAt || 0,
     updatedAt: a.updatedAt || 0,
     ...(typeof a.deletedAt === 'number' && a.deletedAt > 0 ? { deletedAt: a.deletedAt } : {}),

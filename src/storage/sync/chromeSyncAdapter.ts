@@ -1,3 +1,4 @@
+import type { AiMarkedRecord } from '../../types/feed';
 import type {
   AuthorProfile,
   AuthorStatus,
@@ -10,6 +11,7 @@ import { compactAuthorForSync } from './mergeStrategy';
 export const SYNC_RULES_KEY = 'sync_rules_v1';
 export const SYNC_PROFILE_KEY = 'sync_profile_v1';
 export const SYNC_AUTHORS_PREFIX = 'sync_authors_';
+export const SYNC_AI_MARKS_PREFIX = 'sync_ai_marks_';
 export const SYNC_APIKEY_KEY = 'sync_apikey_v1';
 export const SYNC_QUOTA_BYTES = 102400;
 export const SYNC_CHUNK_LIMIT_BYTES = 6000; // leave margin under 8KB per-item limit
@@ -19,6 +21,7 @@ export interface ChromeSyncRemote {
   settings?: SyncableSettings;
   profile?: UserInterestProfile;
   authors?: AuthorProfile[];
+  aiMarkedItems?: AiMarkedRecord[];
 }
 
 type SyncAreaLike = {
@@ -103,30 +106,44 @@ type CompactAuthorTuple = [
   number,
   string,
   string,
+  number?,
 ];
 
 function encodeAuthor(a: AuthorProfile): CompactAuthorTuple {
   const c = compactAuthorForSync(a);
-  return [
-    c.authorId,
-    c.status,
-    c.adStrikeCount,
-    c.updatedAt,
-    typeof c.deletedAt === 'number' ? c.deletedAt : 0,
-    c.urlToken || '',
-    c.name || '',
-  ];
+  const aiStrike = c.aiStrikeCount || 0;
+  return aiStrike > 0
+    ? [
+        c.authorId,
+        c.status,
+        c.adStrikeCount,
+        c.updatedAt,
+        typeof c.deletedAt === 'number' ? c.deletedAt : 0,
+        c.urlToken || '',
+        c.name || '',
+        aiStrike,
+      ]
+    : [
+        c.authorId,
+        c.status,
+        c.adStrikeCount,
+        c.updatedAt,
+        typeof c.deletedAt === 'number' ? c.deletedAt : 0,
+        c.urlToken || '',
+        c.name || '',
+      ];
 }
 
 function decodeAuthor(tuple: unknown): AuthorProfile | null {
   if (!Array.isArray(tuple) || tuple.length < 5) return null;
-  const [authorId, status, strike, updatedAt, deletedAt, urlToken, name] = tuple;
+  const [authorId, status, strike, updatedAt, deletedAt, urlToken, name, aiStrike] = tuple;
   if (typeof authorId !== 'string' || !authorId) return null;
-  const validStatus: AuthorStatus[] = ['normal', 'whitelist', 'blacklist', 'auto_banned'];
+  const validStatus: AuthorStatus[] = ['normal', 'whitelist', 'blacklist', 'auto_banned', 'auto_banned_ai'];
   return {
     authorId,
     status: validStatus.includes(status) ? status : 'normal',
     adStrikeCount: typeof strike === 'number' ? strike : Number(strike) || 0,
+    aiStrikeCount: typeof aiStrike === 'number' ? aiStrike : Number(aiStrike) || 0,
     updatedAt: typeof updatedAt === 'number' ? updatedAt : Number(updatedAt) || 0,
     deletedAt: typeof deletedAt === 'number' && deletedAt > 0 ? deletedAt : null,
     urlToken: typeof urlToken === 'string' ? urlToken : '',
@@ -136,14 +153,78 @@ function decodeAuthor(tuple: unknown): AuthorProfile | null {
   };
 }
 
-/** 需要进入 Chrome Sync 的作者：手动名单、白名单、Auto-Ban、有带货计数或墓碑 */
+/** 需要进入 Chrome Sync 的作者：手动名单、白名单、Auto-Ban（带货/AI）、有命中计数或墓碑 */
 export function filterAuthorsForChromeSync(authors: AuthorProfile[]): AuthorProfile[] {
   return authors.filter(
     (a) =>
       a.status !== 'normal' ||
       a.adStrikeCount > 0 ||
+      (a.aiStrikeCount || 0) > 0 ||
       (typeof a.deletedAt === 'number' && a.deletedAt > 0),
   );
+}
+
+type CompactAiMarkTuple = [
+  string, // uid
+  string, // authorId
+  string, // source
+  number, // markedAt
+  number, // updatedAt
+  number, // deletedAt
+  string, // authorName
+];
+
+function encodeAiMark(r: AiMarkedRecord): CompactAiMarkTuple {
+  return [
+    r.uid,
+    r.authorId || '',
+    r.source || 'manual',
+    r.markedAt || 0,
+    r.updatedAt || r.markedAt || 0,
+    typeof r.deletedAt === 'number' ? r.deletedAt : 0,
+    (r.authorName || '').slice(0, 24),
+  ];
+}
+
+function decodeAiMark(tuple: unknown): AiMarkedRecord | null {
+  if (!Array.isArray(tuple) || tuple.length < 6) return null;
+  const [uid, authorId, source, markedAt, updatedAt, deletedAt, authorName] = tuple;
+  if (typeof uid !== 'string' || !uid) return null;
+  const validSource = source === 'manual' || source === 'local_ml' || source === 'llm' || source === 'native_label';
+  return {
+    uid,
+    url: '',
+    title: '',
+    authorId: typeof authorId === 'string' ? authorId : '',
+    authorName: typeof authorName === 'string' ? authorName : '',
+    authorUrlToken: '',
+    source: validSource ? source : 'manual',
+    markedAt: typeof markedAt === 'number' ? markedAt : Number(markedAt) || 0,
+    updatedAt: typeof updatedAt === 'number' ? updatedAt : Number(updatedAt) || 0,
+    deletedAt: typeof deletedAt === 'number' && deletedAt > 0 ? deletedAt : null,
+  };
+}
+
+/** 仅同步手动标记或墓碑（限制最多 300 条以保护 Chrome Sync 100KB 配额） */
+export function buildAiMarkChunks(records: AiMarkedRecord[]): Array<{ key: string; value: string }> {
+  const manual = records
+    .filter((r) => r.source === 'manual' || (typeof r.deletedAt === 'number' && r.deletedAt > 0))
+    .sort((a, b) => (b.updatedAt || b.markedAt) - (a.updatedAt || a.markedAt))
+    .slice(0, 300);
+  const tuples = manual.map(encodeAiMark);
+  const chunks: string[] = [];
+  let current: CompactAiMarkTuple[] = [];
+  for (const tuple of tuples) {
+    const candidate = [...current, tuple];
+    if (current.length > 0 && byteLength(JSON.stringify(candidate)) > SYNC_CHUNK_LIMIT_BYTES) {
+      chunks.push(JSON.stringify(current));
+      current = [tuple];
+    } else {
+      current = candidate;
+    }
+  }
+  if (current.length > 0) chunks.push(JSON.stringify(current));
+  return chunks.slice(0, 3).map((value, index) => ({ key: `${SYNC_AI_MARKS_PREFIX}${index}`, value }));
 }
 
 /** 将作者记录按 6KB 分片；返回 {chunkKey -> string} */
@@ -202,6 +283,25 @@ export async function pullRemoteSync(): Promise<ChromeSyncRemote> {
     }
   }
   if (authors.length > 0) out.authors = authors;
+
+  const aiMarkKeys = Object.keys(all)
+    .filter((k) => k.startsWith(SYNC_AI_MARKS_PREFIX))
+    .sort((a, b) => Number(a.slice(SYNC_AI_MARKS_PREFIX.length)) - Number(b.slice(SYNC_AI_MARKS_PREFIX.length)));
+  const aiMarkedItems: AiMarkedRecord[] = [];
+  for (const key of aiMarkKeys) {
+    try {
+      const chunk = JSON.parse(all[key] as string);
+      if (Array.isArray(chunk)) {
+        for (const tuple of chunk) {
+          const item = decodeAiMark(tuple);
+          if (item) aiMarkedItems.push(item);
+        }
+      }
+    } catch {
+      // ignore corrupted chunk
+    }
+  }
+  if (aiMarkedItems.length > 0) out.aiMarkedItems = aiMarkedItems;
   return out;
 }
 
@@ -209,6 +309,7 @@ export interface PushSyncParts {
   settings?: SyncableSettings;
   profile?: UserInterestProfile;
   authors?: AuthorProfile[];
+  aiMarkedItems?: AiMarkedRecord[];
 }
 
 export async function pushToChromeSync(parts: PushSyncParts): Promise<ChromeSyncQuota> {
@@ -219,7 +320,9 @@ export async function pushToChromeSync(parts: PushSyncParts): Promise<ChromeSync
   const all = await area.get(null);
   const toSet: Record<string, unknown> = {};
   const oldAuthorKeys = Object.keys(all).filter((k) => k.startsWith(SYNC_AUTHORS_PREFIX));
+  const oldAiMarkKeys = Object.keys(all).filter((k) => k.startsWith(SYNC_AI_MARKS_PREFIX));
   let newAuthorKeys: string[] = [];
+  let newAiMarkKeys: string[] = [];
 
   if (parts.settings) {
     const json = JSON.stringify(parts.settings);
@@ -245,15 +348,28 @@ export async function pushToChromeSync(parts: PushSyncParts): Promise<ChromeSync
     }
     newAuthorKeys = chunks.map((c) => c.key);
   }
+  if (parts.aiMarkedItems) {
+    const chunks = buildAiMarkChunks(parts.aiMarkedItems);
+    for (const c of chunks) {
+      if (byteLength(c.value) <= SYNC_ITEM_QUOTA_BYTES) {
+        toSet[c.key] = c.value;
+        newAiMarkKeys.push(c.key);
+      }
+    }
+  }
 
   if (Object.keys(toSet).length > 0) {
     await area.set(toSet);
   }
 
+  const staleKeys: string[] = [];
   if (parts.authors) {
-    const stale = oldAuthorKeys.filter((k) => !newAuthorKeys.includes(k));
-    if (stale.length > 0) await area.remove(stale);
+    staleKeys.push(...oldAuthorKeys.filter((k) => !newAuthorKeys.includes(k)));
   }
+  if (parts.aiMarkedItems) {
+    staleKeys.push(...oldAiMarkKeys.filter((k) => !newAiMarkKeys.includes(k)));
+  }
+  if (staleKeys.length > 0) await area.remove(staleKeys);
 
   const refreshed = await area.get(null);
   const bytesInUse = area.getBytesInUse ? await area.getBytesInUse(null) : estimateBytes(refreshed);
@@ -301,7 +417,8 @@ export async function clearChromeSyncData(): Promise<void> {
       k === SYNC_RULES_KEY ||
       k === SYNC_PROFILE_KEY ||
       k === SYNC_APIKEY_KEY ||
-      k.startsWith(SYNC_AUTHORS_PREFIX),
+      k.startsWith(SYNC_AUTHORS_PREFIX) ||
+      k.startsWith(SYNC_AI_MARKS_PREFIX),
   );
   if (keys.length) await area.remove(keys);
 }

@@ -196,9 +196,11 @@ export async function runSsrFallback(): Promise<{ decisions: DecisionMap; hidden
   let decisions: DecisionMap = {};
   try {
     if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+      const isQuestionPage =
+        typeof location !== 'undefined' && /^\/question\/\d+/.test(location.pathname);
       const resp = await chrome.runtime.sendMessage({
         type: 'PROCESS_SSR_ITEMS',
-        payload: { entries },
+        payload: { entries, isQuestionPage },
       });
       if (resp?.ok && resp.decisions) decisions = resp.decisions as DecisionMap;
     }

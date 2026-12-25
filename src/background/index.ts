@@ -30,12 +30,16 @@ import {
 } from '../core/profile/accountSyncer';
 import {
   blacklistAuthorProfile,
+  decrementAiStrike,
   incrementAdStrike,
+  incrementAiStrike,
   unbanAuthorProfile,
   whitelistAuthorProfile,
 } from '../core/filter/l2AutoBan';
-import { ensureDbReady, getDb, type BehaviorEvent, type BehaviorEventType } from '../storage/db';
+import { createAiMarkRecord, createAiUnmarkTombstone, isAiMarkedActive } from '../core/filter/aiDetector';
+import { ensureDbReady, getDb, type BehaviorEvent } from '../storage/db';
 import {
+  getDailyBudget,
   getSecrets,
   getSettings,
   parseOfflineBackup,
@@ -49,6 +53,7 @@ import {
   emptyCategoryCounts,
   getAccountSyncProgress,
   getSessionState,
+  incrementSessionStats,
   resetRevisionFeedbackState,
   setAccountSyncProgress,
   todayKey,
@@ -69,7 +74,7 @@ import {
   SYNC_PERIODIC_ALARM,
   SYNC_PUSH_ALARM,
 } from '../storage/sync/syncManager';
-import { mergeAuthors, mergeSeenItems } from '../storage/sync/mergeStrategy';
+import { mergeAiMarkedItems, mergeAuthors, mergeSeenItems } from '../storage/sync/mergeStrategy';
 import { ensureOllamaDnrFromSettings, syncOllamaDnrRule } from './ollamaDnr';
 
 const CLEANUP_ALARM = 'zc-daily-cleanup';
@@ -80,6 +85,8 @@ const STRONG_FEEDBACK_TYPES = new Set<string>([
   'false_positive_release',
   'block_author',
   'mark_ad_outdated',
+  'mark_ai',
+  'unmark_ai',
 ]);
 
 // ---------------- helpers ----------------
@@ -219,6 +226,7 @@ async function getOrCreateAuthor(
     headline: payload.headline || '',
     status: 'normal',
     adStrikeCount: 0,
+    aiStrikeCount: 0,
     createdAt: now,
     updatedAt: now,
     deletedAt: null,
@@ -251,6 +259,7 @@ async function buildExportData(): Promise<OfflineBackup> {
     (a) => !(typeof a.deletedAt === 'number' && a.deletedAt > 0),
   );
   const seen = await db.getSeenItemsSince(Date.now() - 7 * 86400 * 1000);
+  const aiMarkedItems = (await db.listAllAiMarked()).filter(isAiMarkedActive);
   const encryptedBlob = await readEncryptedApiKey().catch(() => null);
   return {
     version: 1,
@@ -258,6 +267,7 @@ async function buildExportData(): Promise<OfflineBackup> {
     settings,
     authors,
     seenItems: seen,
+    aiMarkedItems,
     ...(encryptedBlob ? { encryptedApiKey: JSON.stringify(encryptedBlob) } : {}),
   };
 }
@@ -296,11 +306,20 @@ async function handleImportData(payload: any): Promise<any> {
     const mergedSeen = mergeSeenItems(existingSeen, backup.seenItems, now, 7);
     await db.markSeen(mergedSeen);
   }
+  if (backup.aiMarkedItems?.length) {
+    const existingAi = await db.listAllAiMarked();
+    const mergedAi = mergeAiMarkedItems(existingAi, backup.aiMarkedItems);
+    await db.bulkPutAiMarked(mergedAi);
+  }
   await syncOllamaDnrRule(mergedSettings.llm.baseUrl);
   if (mergedSettings.sync.chromeSyncEnabled || mergedSettings.sync.byos.provider !== 'none') {
     await scheduleSyncPush();
   }
-  return ok({ authors: backup.authors.length, profileVersion: mergedSettings.profile.profileVersion });
+  return ok({
+    authors: backup.authors.length,
+    aiMarked: backup.aiMarkedItems?.length || 0,
+    profileVersion: mergedSettings.profile.profileVersion,
+  });
 }
 
 // ---------------- message router ----------------
@@ -322,17 +341,20 @@ async function handleMessage(msg: any, sender: chrome.runtime.MessageSender): Pr
 
     case 'PROCESS_SSR_ITEMS': {
       const entries = Array.isArray(payload.entries) ? payload.entries : [];
-      const res = await enqueuePipeline(() => getPipeline().processSsrEntries(entries));
+      const res = await enqueuePipeline(() =>
+        getPipeline().processSsrEntries(entries, { isQuestionPage: Boolean(payload.isQuestionPage) }),
+      );
       return ok({ decisions: res.decisions as DecisionMap });
     }
 
     case 'GET_SETTINGS': {
       const settings = await getSettings();
       const secrets = await getSecrets();
-      const [encrypted, revisionDue, accountStats] = await Promise.all([
+      const [encrypted, revisionDue, accountStats, dailyBudget] = await Promise.all([
         readEncryptedApiKey().catch(() => null),
         getProfileRevisionDue(),
         getAccountSyncStats().catch(() => undefined),
+        getDailyBudget().catch(() => undefined),
       ]);
       return ok({
         settings,
@@ -340,7 +362,130 @@ async function handleMessage(msg: any, sender: chrome.runtime.MessageSender): Pr
         hasEncryptedApiKey: Boolean(encrypted),
         profileRevisionDue: revisionDue,
         accountStats: accountStats || null,
+        dailyBudget: dailyBudget || null,
       });
+    }
+
+    case 'GET_DAILY_BUDGET': {
+      return ok({ dailyBudget: await getDailyBudget() });
+    }
+
+    case 'GET_AI_PAGE_STATE': {
+      const [db, settings] = await Promise.all([ensureDbReady(), getSettings()]);
+      const [markedList, aiBannedAuthors] = await Promise.all([
+        db.listActiveAiMarked(500),
+        db.listAuthors({ statuses: ['auto_banned_ai'] }),
+      ]);
+      return ok({
+        markedUids: markedList.map((m) => m.uid),
+        manualMarkedUids: markedList.filter((m) => m.source === 'manual').map((m) => m.uid),
+        autoBannedAiAuthors: aiBannedAuthors.map((a) => a.authorId),
+        oneClickAiAction: settings.rules.oneClickAiAction,
+        autoCollapseAiOnQuestionPage: settings.rules.autoCollapseAiOnQuestionPage,
+      });
+    }
+
+    case 'MARK_AI_ANSWER': {
+      const uid = String(payload.uid || '').trim();
+      if (!uid) return fail('缺少 uid');
+      const now = Date.now();
+      const [db, settings] = await Promise.all([ensureDbReady(), getSettings(now)]);
+      const existingMark = await db.getAiMarked(uid);
+      const alreadyActive = isAiMarkedActive(existingMark);
+      const authorId = String(payload.authorId || payload.authorUrlToken || '').trim();
+      const record = createAiMarkRecord({
+        uid,
+        url: String(payload.url || ''),
+        title: String(payload.title || '知乎回答'),
+        authorId,
+        authorName: String(payload.authorName || '未知作者'),
+        authorUrlToken: String(payload.authorUrlToken || ''),
+        source: payload.source || 'manual',
+        now,
+      });
+      await db.putAiMarked(record);
+
+      let updatedAuthor: AuthorProfile | null = null;
+      const canStrikeAuthor =
+        Boolean(authorId) &&
+        !authorId.startsWith('ad_brand_') &&
+        !(authorId === 'author_1bkr8y8' && !payload.authorUrlToken);
+      if (!alreadyActive && canStrikeAuthor) {
+        const profile = await getOrCreateAuthor(
+          {
+            authorId,
+            urlToken: payload.authorUrlToken,
+            name: payload.authorName,
+          },
+          now,
+        );
+        updatedAuthor = incrementAiStrike(profile, settings.rules, now);
+        await db.putAuthor(updatedAuthor);
+      } else if (canStrikeAuthor) {
+        updatedAuthor = (await db.getAuthor(authorId)) || null;
+      }
+
+      await db.addFilteredLog({
+        uid,
+        title: record.title || '知乎回答',
+        url: record.url,
+        authorId: record.authorId,
+        authorName: record.authorName,
+        authorUrlToken: record.authorUrlToken,
+        category: 'AI_GENERATED_SLOP',
+        stage: 'USER_MANUAL',
+        reason: '手动标记为 AI 回答',
+        score: 0,
+        filteredAt: now,
+      });
+      if (!alreadyActive) {
+        await incrementSessionStats({ blocked: { AI_GENERATED_SLOP: 1 } }, now);
+      }
+      const fb = await recordBehaviorEvent({
+        uid,
+        authorId: authorId || undefined,
+        type: 'mark_ai',
+        detail: `手动标记 AI 回答: ${record.title}`,
+        createdAt: now,
+      });
+      await scheduleSyncPush();
+      return ok({
+        record,
+        author: updatedAuthor,
+        aiStrikeCount: updatedAuthor?.aiStrikeCount || 0,
+        autoBannedAi: updatedAuthor?.status === 'auto_banned_ai',
+        revisionDue: fb.revisionDue,
+      });
+    }
+
+    case 'UNMARK_AI_ANSWER': {
+      const uid = String(payload.uid || '').trim();
+      if (!uid) return fail('缺少 uid');
+      const now = Date.now();
+      const [db, settings] = await Promise.all([ensureDbReady(), getSettings(now)]);
+      const existing = await db.getAiMarked(uid);
+      const wasActive = isAiMarkedActive(existing);
+      const tombstone = createAiUnmarkTombstone(existing, uid, now);
+      await db.putAiMarked(tombstone);
+      await db.removeFilteredLog(uid);
+
+      let updatedAuthor: AuthorProfile | null = null;
+      if (wasActive && payload.rollbackStrike !== false && existing?.authorId) {
+        const author = await db.getAuthor(existing.authorId);
+        if (author) {
+          updatedAuthor = decrementAiStrike(author, settings.rules, now);
+          await db.putAuthor(updatedAuthor);
+        }
+      }
+      await recordBehaviorEvent({
+        uid,
+        authorId: existing?.authorId,
+        type: 'unmark_ai',
+        detail: '取消 AI 回答标记',
+        createdAt: now,
+      });
+      await scheduleSyncPush();
+      return ok({ unmarked: true, author: updatedAuthor });
     }
 
     case 'SAVE_SETTINGS': {
@@ -540,14 +685,26 @@ async function handleMessage(msg: any, sender: chrome.runtime.MessageSender): Pr
     case 'RELEASE_BLOCKED': {
       const uid = String(payload.uid || '');
       if (!uid) return fail('缺少 uid');
-      const db = await ensureDbReady();
+      const now = Date.now();
+      const [db, settings] = await Promise.all([ensureDbReady(), getSettings(now)]);
       const removed = await db.removeFilteredLog(uid);
+      if (removed?.category === 'AI_GENERATED_SLOP') {
+        const existingMark = await db.getAiMarked(uid);
+        if (isAiMarkedActive(existingMark)) {
+          await db.putAiMarked(createAiUnmarkTombstone(existingMark, uid, now));
+          if (existingMark?.authorId) {
+            const author = await db.getAuthor(existingMark.authorId);
+            if (author) await db.putAuthor(decrementAiStrike(author, settings.rules, now));
+          }
+          await scheduleSyncPush();
+        }
+      }
       const fb = await recordBehaviorEvent({
         uid,
         authorId: removed?.authorId,
         type: 'false_positive_release',
         detail: removed ? `误杀放行: ${removed.title}` : '误杀放行',
-        createdAt: Date.now(),
+        createdAt: now,
       });
       return ok({ removed: Boolean(removed), revisionDue: fb.revisionDue });
     }
@@ -609,6 +766,7 @@ async function handleMessage(msg: any, sender: chrome.runtime.MessageSender): Pr
       if (status === 'blacklist') next = blacklistAuthorProfile(profile, now);
       else if (status === 'whitelist') next = whitelistAuthorProfile(profile, now);
       else if (status === 'auto_banned') next = { ...profile, status: 'auto_banned', updatedAt: now, deletedAt: null };
+      else if (status === 'auto_banned_ai') next = { ...profile, status: 'auto_banned_ai', updatedAt: now, deletedAt: null };
       else next = unbanAuthorProfile(profile, now);
       const db = await ensureDbReady();
       await db.putAuthor(next);
@@ -685,13 +843,14 @@ async function handleMessage(msg: any, sender: chrome.runtime.MessageSender): Pr
     }
 
     case 'GET_POPUP_STATE': {
-      const [settings, session, today, syncStatus, revisionDue, accountStats] = await Promise.all([
+      const [settings, session, today, syncStatus, revisionDue, accountStats, dailyBudget] = await Promise.all([
         getSettings(),
         getSessionState(),
         getTodayStats(),
         getSyncStatus(),
         getProfileRevisionDue(),
         getAccountSyncStats().catch(() => undefined),
+        getDailyBudget().catch(() => undefined),
       ]);
       return ok({
         settings,
@@ -700,6 +859,7 @@ async function handleMessage(msg: any, sender: chrome.runtime.MessageSender): Pr
         syncStatus: syncStatus as SyncStatus,
         revisionDue,
         accountStats: accountStats || null,
+        dailyBudget: dailyBudget || null,
       });
     }
 
