@@ -6,8 +6,10 @@ import type {
   AuthorStatus,
   CustomKeywordRule,
   DailyBudgetState,
+  InferenceMode,
   LlmConfig,
   LocalSecrets,
+  LocalServerConfig,
   NoiseRules,
   OneClickAiAction,
   Settings,
@@ -21,6 +23,8 @@ type TabKey = 'llm' | 'profile' | 'rules' | 'authors' | 'sync';
 
 interface SettingsPatch {
   enabled?: boolean;
+  inferenceMode?: InferenceMode;
+  localServer?: LocalServerConfig;
   rules?: NoiseRules;
   llm?: LlmConfig;
   sync?: SyncSettings;
@@ -343,16 +347,105 @@ function LlmPanel({
   addToast: (text: string, kind?: ToastItem['kind']) => void;
 }): React.ReactElement {
   const [showKey, setShowKey] = useState(false);
+  const [showServerToken, setShowServerToken] = useState(false);
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [serverBusy, setServerBusy] = useState<'test' | 'save' | 'sync' | 'retrain' | null>(null);
+  const [serverResult, setServerResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState(true);
 
   const llm = settings.llm;
+  const localServer = settings.localServer;
+  const mode = settings.inferenceMode;
+
+  const updateMode = (nextMode: InferenceMode) => {
+    commit((prev) => {
+      const nextLlm = { ...prev.llm, enabled: nextMode === 'openai_direct' };
+      const next: Settings = { ...prev, inferenceMode: nextMode, llm: nextLlm };
+      return { next, patch: { inferenceMode: nextMode, llm: nextLlm } };
+    });
+  };
+
+  const updateLocalServer = (patch: Partial<LocalServerConfig>) => {
+    commit((prev) => {
+      const nextServer = { ...prev.localServer, ...patch };
+      const next: Settings = { ...prev, localServer: nextServer };
+      return { next, patch: { localServer: nextServer } };
+    });
+  };
+
+  const handleServerTest = async () => {
+    if (serverBusy) return;
+    setServerResult(null);
+    if (!localServer.baseUrl.trim()) {
+      setServerResult({ ok: false, message: '请先填写本机常驻服务地址（如 http://127.0.0.1:8765 或 Tailscale 地址）' });
+      return;
+    }
+    setServerBusy('test');
+    const perm = await ensureHostPermission(localServer.baseUrl.trim());
+    if (!perm.ok) {
+      setServerResult({ ok: false, message: perm.error || '域名授权失败' });
+      setServerBusy(null);
+      return;
+    }
+    const res = await send<any>({
+      type: 'TEST_LOCAL_SERVER',
+      payload: { baseUrl: localServer.baseUrl.trim(), token: secrets.localServerToken },
+    });
+    setServerBusy(null);
+    setServerResult({ ok: Boolean(res?.ok), message: res?.message || (res?.ok ? '连接成功' : res?.error || '连接失败') });
+  };
+
+  const handleServerSave = async () => {
+    if (serverBusy) return;
+    setServerBusy('save');
+    const perm = await ensureHostPermission(localServer.baseUrl.trim());
+    await saveNow();
+    setServerBusy(null);
+    if (!perm.ok) {
+      addToast(perm.error || '域名授权失败', 'error');
+      return;
+    }
+    addToast('本机常驻服务配置已保存');
+  };
+
+  const handleServerPullSync = async () => {
+    if (serverBusy) return;
+    setServerBusy('sync');
+    const res = await send<any>({ type: 'PULL_LOCAL_SERVER_SYNC' });
+    setServerBusy(null);
+    if (res?.ok) {
+      addToast(`同步成功（v${res.syncVersion}）：AI 标记 ${res.aiMarked ?? 0} 条 · 作者 ${res.authors ?? 0} 条`);
+    } else {
+      addToast(res?.error || '同步失败', 'error');
+    }
+  };
+
+  const handleServerRetrain = async () => {
+    if (serverBusy) return;
+    setServerBusy('retrain');
+    const res = await send<any>({ type: 'RETRAIN_LOCAL_SERVER' });
+    setServerBusy(null);
+    if (res?.ok) {
+      addToast(
+        `重训完成（${res.durationMs}ms）：AI 样本 ${res.aiSamples} 条${res.aiModelTrained ? '（已启用）' : '（需至少正负各2条且总计≥6条）'}`,
+      );
+    } else {
+      addToast(res?.error || '重训失败', 'error');
+    }
+  };
+
   const updateLlm = (patch: Partial<LlmConfig>) => {
     commit((prev) => {
-      const next: Settings = { ...prev, llm: { ...prev.llm, ...patch } };
-      return { next, patch: { llm: next.llm } };
+      const nextMode: InferenceMode =
+        patch.enabled === true
+          ? 'openai_direct'
+          : patch.enabled === false && prev.inferenceMode === 'openai_direct'
+            ? 'offline_only'
+            : prev.inferenceMode;
+      const next: Settings = { ...prev, inferenceMode: nextMode, llm: { ...prev.llm, ...patch } };
+      return { next, patch: { inferenceMode: nextMode, llm: next.llm } };
     });
   };
 
@@ -400,7 +493,161 @@ function LlmPanel({
     <div className="space-y-5" data-panel="llm">
       <Card>
         <SectionTitle
-          title="L3 语义精排引擎"
+          title="推理与判别运行模式（v2.0）"
+          subtitle="支持在「本机常驻轻量判别服务（零费用毫秒级 + 多机同步）」「OpenAI 兼容直连」「纯本地离线规则」之间随时切换；本机服务离线时 500ms 自动无缝降级。"
+        />
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          {(
+            [
+              {
+                key: 'local_server',
+                icon: '🏠',
+                title: '本机常驻轻量服务',
+                tag: 'v2.0 推荐',
+                desc: 'ONNX 毫秒级判别 · ¥0 Token · Tailscale 多机实时同步与增量学习',
+              },
+              {
+                key: 'openai_direct',
+                icon: '☁️',
+                title: 'OpenAI 兼容直连',
+                tag: '零后端',
+                desc: '直连 DeepSeek / Gemini Flash / Ollama，带每日预算硬熔断',
+              },
+              {
+                key: 'offline_only',
+                icon: '🛡',
+                title: '纯本地离线规则',
+                tag: '零延迟',
+                desc: '仅运行 L1 硬过滤、时间衰减、一键标 AI 与双通道连坐',
+              },
+            ] as Array<{ key: InferenceMode; icon: string; title: string; tag: string; desc: string }>
+          ).map((opt) => {
+            const active = mode === opt.key;
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                data-inference-mode={opt.key}
+                onClick={() => updateMode(opt.key)}
+                className={`rounded-xl border p-4 text-left transition-all ${
+                  active
+                    ? 'border-indigo-500 bg-indigo-50/70 shadow-[0_0_0_3px_rgba(99,102,241,0.12)]'
+                    : 'border-slate-200 bg-white hover:border-indigo-300 hover:bg-slate-50'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xl">{opt.icon}</span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                      active ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-500'
+                    }`}
+                  >
+                    {opt.tag}
+                  </span>
+                </div>
+                <div className="mt-2.5 text-sm font-bold text-slate-900">{opt.title}</div>
+                <div className="mt-1 text-[11px] leading-relaxed text-slate-500">{opt.desc}</div>
+              </button>
+            );
+          })}
+        </div>
+      </Card>
+
+      {mode === 'local_server' && (
+        <Card>
+          <SectionTitle
+            title="本机常驻 Curator Server 配置"
+            subtitle="在你的 Mac / NAS / 常驻主机运行 server/ 服务，通过 Tailscale 加密内网或局域网共享给其他电脑；服务休眠时 500ms 快速熔断冷却 60 秒并无缝降级。"
+            right={
+              <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700">
+                ⚡ 20~300ms · ¥0 Token
+              </span>
+            }
+          />
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <label className="block">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-600">服务地址（Tailscale / 局域网 / 本机）</span>
+              <input
+                type="text"
+                data-testid="local-server-url"
+                value={localServer.baseUrl}
+                onChange={(e) => updateLocalServer({ baseUrl: e.target.value })}
+                placeholder="http://100.x.x.x:8765 或 http://127.0.0.1:8765"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 py-2.5 font-mono text-[13px] text-slate-800 outline-none focus:border-indigo-400 focus:bg-white focus:ring-4 focus:ring-indigo-100"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-600">Bearer Token（位于 ~/.zhihu-curator/config.json）</span>
+              <div className="relative">
+                <input
+                  type={showServerToken ? 'text' : 'password'}
+                  data-testid="local-server-token"
+                  value={secrets.localServerToken}
+                  onChange={(e) => commitSecrets({ localServerToken: e.target.value })}
+                  placeholder="粘贴服务端首次启动生成的 Token"
+                  autoComplete="off"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 py-2.5 pr-16 font-mono text-[13px] text-slate-800 outline-none focus:border-indigo-400 focus:bg-white focus:ring-4 focus:ring-indigo-100"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowServerToken((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md px-2 py-1 text-[11px] font-semibold text-slate-500 hover:bg-slate-100"
+                >
+                  {showServerToken ? '隐藏' : '显示'}
+                </button>
+              </div>
+            </label>
+          </div>
+          <div className="mt-5 flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => void handleServerTest()}
+              disabled={Boolean(serverBusy)}
+              className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 shadow-sm hover:border-indigo-300 hover:bg-indigo-50/50 disabled:opacity-60"
+            >
+              {serverBusy === 'test' ? '测试中…' : '⚡ 测试连接'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleServerSave()}
+              disabled={Boolean(serverBusy)}
+              className="rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-2.5 text-xs font-semibold text-white shadow-md shadow-indigo-500/20 hover:from-indigo-700 hover:to-violet-700 disabled:opacity-60"
+            >
+              {serverBusy === 'save' ? '保存中…' : '保存并授权地址'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleServerPullSync()}
+              disabled={Boolean(serverBusy)}
+              className="rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-60"
+            >
+              {serverBusy === 'sync' ? '同步中…' : '🔄 拉取多机同步状态'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleServerRetrain()}
+              disabled={Boolean(serverBusy)}
+              className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-60"
+            >
+              {serverBusy === 'retrain' ? '重训中…' : '🧠 手动重训私有分类头'}
+            </button>
+          </div>
+          {serverResult && (
+            <div
+              className={`mt-4 rounded-xl border px-4 py-3 text-xs leading-relaxed ${
+                serverResult.ok ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-rose-200 bg-rose-50 text-rose-700'
+              }`}
+            >
+              {serverResult.ok ? '✅ ' : '⚠️ '}
+              {serverResult.message}
+            </div>
+          )}
+        </Card>
+      )}
+
+      <Card>
+        <SectionTitle
+          title="L3 语义精排引擎（OpenAI 兼容直连）"
           subtitle="通过 OpenAI Chat Completions 兼容协议对候选内容批量评分，识别隐性软广、过时教程与低质情绪帖。"
           right={
             <div className="flex items-center gap-2.5">

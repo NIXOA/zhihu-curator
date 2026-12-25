@@ -8,3 +8,15 @@ playwright-report/
 test-results/
 .env
 .env.*
+
+# Python / Curator Server
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+server/data/
+server/models/
+*.db
+*.db-shm
+*.db-wal

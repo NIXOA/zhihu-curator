@@ -20,6 +20,7 @@ import { evaluateL2, ensureAuthorProfile, incrementAdStrike, incrementAiStrike }
 import { createAiMarkRecord } from './filter/aiDetector';
 import type { TimeDecayResult } from './filter/timeDecay';
 import { LlmClient } from './llm/client';
+import { LocalServerClient } from './client/localServerClient';
 import { scoreCandidates, scoreLocally, type ScoredCandidate } from './llm/scorer';
 import { getDailyBudget, getSecrets, getSettings, incrementDailyBudget } from '../storage/settingsStore';
 import { ensureDbReady, type SeenItem } from '../storage/db';
@@ -75,6 +76,8 @@ export interface PipelineDeps {
   session?: PipelineSession;
   /** 显式传入测试/自定义 LLM 客户端；传 null 表示强制无客户端 */
   llmClient?: LlmClient | null;
+  /** 显式传入测试/自定义本机常驻服务客户端 */
+  localServerClient?: LocalServerClient | null;
   now?: number | (() => number);
 }
 
@@ -177,18 +180,33 @@ export class Pipeline {
   private store: PipelineStore;
   private session: PipelineSession;
   private llmClientOverride: LlmClient | null | undefined;
+  private localServerOverride: LocalServerClient | null | undefined;
   private nowFn: () => number;
 
   constructor(deps: PipelineDeps = {}) {
     this.store = deps.store || createDbPipelineStore();
     this.session = deps.session || createDefaultPipelineSession();
     this.llmClientOverride = deps.llmClient;
+    this.localServerOverride = deps.localServerClient;
     if (typeof deps.now === 'function') this.nowFn = deps.now;
     else if (typeof deps.now === 'number') this.nowFn = () => deps.now as number;
     else this.nowFn = () => Date.now();
   }
 
+  private resolveLocalServerClient(settings: Settings, secrets: LocalSecrets): LocalServerClient | null {
+    if (settings.inferenceMode !== 'local_server') return null;
+    if (this.localServerOverride !== undefined) return this.localServerOverride;
+    if (!settings.localServer?.baseUrl) return null;
+    return new LocalServerClient({
+      baseUrl: settings.localServer.baseUrl,
+      token: secrets.localServerToken || '',
+      timeoutMs: settings.localServer.timeoutMs,
+      healthTimeoutMs: settings.localServer.healthTimeoutMs,
+    });
+  }
+
   private resolveClient(settings: Settings, secrets: LocalSecrets): LlmClient | null {
+    if (settings.inferenceMode === 'offline_only' || settings.inferenceMode === 'local_server') return null;
     if (!settings.llm.enabled) return null;
     if (this.llmClientOverride !== undefined) return this.llmClientOverride;
     if (!settings.llm.baseUrl || !settings.llm.model) return null;
@@ -375,14 +393,74 @@ export class Pipeline {
       });
     }
 
-    // ---------- L3 LLM semantic ranking (or local fallback) ----------
+    // ---------- L2.5 Local Curator Server OR L3 LLM semantic ranking (or local fallback) ----------
     const secrets = await getSecrets();
+    const localServer = this.resolveLocalServerClient(settings, secrets);
     const client = this.resolveClient(settings, secrets);
     const passedList: SelectedEntry[] = [];
     let llmDegraded = false;
     let llmDegradedReason: string | undefined;
 
-    if (client && l2Passed.length > 0) {
+    if (localServer && l2Passed.length > 0) {
+      // Adapt localServer.scoreBatch into LlmClient-compatible scoreCandidates call for unified scoring formula
+      const adapterClient = {
+        scoreBatch: async (batchItems: FeedItem[]) => {
+          const resp = await localServer.scoreBatch(batchItems, isQuestionFeed ? 'question' : 'feed');
+          return resp.results;
+        },
+      } as unknown as LlmClient;
+      const scored = await scoreCandidates(l2Passed, {
+        client: adapterClient,
+        profileText: settings.profile.text,
+        profileVersion: settings.profile.profileVersion,
+        settings,
+        now,
+        questionMode: isQuestionFeed,
+      });
+      llmDegraded = scored.degraded;
+      llmDegradedReason = scored.degradedReason;
+      await this.session.setLlmDegraded(llmDegraded, llmDegradedReason, now);
+
+      for (let i = 0; i < l2Passed.length; i++) {
+        const cand = l2Passed[i];
+        const rawDecision = scored.decisions[i];
+        const decision: FilterDecision =
+          rawDecision.stage === 'L3_LLM' ? { ...rawDecision, stage: 'L2_LOCAL_ML' } : rawDecision;
+        allDecisions[decision.uid] = decision;
+        if (decision.llmScore?.isAiGeneratedSlop) {
+          await this.applyAuthorAiStrike(cand.item, profiles, rules, now);
+          statusMap.set(cand.item.author.id, profiles.get(cand.item.author.id)?.status || 'normal');
+          if (this.store.putAiMarked && !aiMarkedMap.has(cand.item.uid)) {
+            await this.store.putAiMarked(
+              createAiMarkRecord({
+                uid: cand.item.uid,
+                url: cand.item.url,
+                title: cand.item.title,
+                authorId: cand.item.author.id,
+                authorName: cand.item.author.name,
+                authorUrlToken: cand.item.author.urlToken,
+                source: 'local_ml',
+                now,
+              }),
+            );
+          }
+        }
+        if (decision.passed) {
+          passedList.push({
+            uid: cand.item.uid,
+            rawEntry: cand.item.rawEntry,
+            decision,
+            finalScore: decision.finalScore,
+          });
+        } else {
+          blockedList.push({ item: cand.item, decision, timeDecay: cand.timeDecay });
+          if (decision.category === 'AD_STEALTH') {
+            await this.applyAuthorStrike(cand.item, profiles, rules, now);
+            statusMap.set(cand.item.author.id, profiles.get(cand.item.author.id)?.status || 'normal');
+          }
+        }
+      }
+    } else if (client && l2Passed.length > 0) {
       const cache = {
         get: (key: string) => this.store.getLlmCache(key),
         set: (

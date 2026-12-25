@@ -110,8 +110,20 @@ export interface SyncSettings {
   };
 }
 
+export type InferenceMode = 'local_server' | 'openai_direct' | 'offline_only';
+
+export interface LocalServerConfig {
+  baseUrl: string;
+  timeoutMs: number;
+  healthTimeoutMs: number;
+  syncIntervalSec: number;
+}
+
 export interface Settings {
   enabled: boolean;
+  /** v2.0 新增：三种运行模式切换（本机常驻服务 / OpenAI直连 / 纯离线） */
+  inferenceMode: InferenceMode;
+  localServer: LocalServerConfig;
   rules: NoiseRules;
   llm: LlmConfig;
   profile: UserInterestProfile;
@@ -122,12 +134,15 @@ export interface Settings {
 /** 仅存本机的敏感凭据（默认永不同步，API Key 可选口令加密同步） */
 export interface LocalSecrets {
   llmApiKey: string;
+  localServerToken: string;
   webdavPassword: string;
   gistToken: string;
   syncPassphrase: string;
 }
 
 export interface SyncableSettings {
+  inferenceMode?: InferenceMode;
+  localServer?: LocalServerConfig;
   rules: NoiseRules;
   llm: LlmConfig;
   updatedAt: number;

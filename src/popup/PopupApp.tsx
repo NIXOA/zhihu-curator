@@ -176,7 +176,11 @@ export function PopupApp(): React.ReactElement {
             {settings.enabled ? '运行中' : '已暂停'}
           </span>
           <span className="rounded-full bg-white/15 px-2 py-1">
-            {settings.llm.enabled ? `L3 · ${settings.llm.model.slice(0, 16)}` : 'L1+L2 本地规则'}
+            {settings.inferenceMode === 'local_server'
+              ? '🏠 本机常驻判别'
+              : settings.llm.enabled
+                ? `L3 · ${settings.llm.model.slice(0, 16)}`
+                : 'L1+L2 本地规则'}
           </span>
           {settings.llm.enabled && settings.llm.dailyCallLimit > 0 && (
             <span className="rounded-full bg-white/15 px-2 py-1 tabular-nums">

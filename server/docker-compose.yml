@@ -1,0 +1,18 @@
+services:
+  curator-server:
+    build: .
+    container_name: zhihu-curator-server
+    restart: unless-stopped
+    ports:
+      - "8765:8765"
+    environment:
+      - CURATOR_DATA_DIR=/data
+      # 可选：自定义固定 Bearer Token（留空首次启动自动生成到 ./data/config.json）
+      # - CURATOR_TOKEN=your-secret-token
+      # 可选：灰区 LLM 兜底（仅兜底 <=10% 灰区样本，带每日预算熔断）
+      # - CURATOR_LLM_BASE_URL=https://api.deepseek.com/v1
+      # - CURATOR_LLM_API_KEY=sk-...
+      # - CURATOR_LLM_MODEL=deepseek-chat
+      # - CURATOR_DAILY_LLM_LIMIT=20
+    volumes:
+      - ./data:/data

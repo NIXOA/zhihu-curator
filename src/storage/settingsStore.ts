@@ -17,6 +17,7 @@ export const DAILY_BUDGET_KEY = 'zc_daily_budget_v1';
 export function createDefaultSecrets(): LocalSecrets {
   return {
     llmApiKey: '',
+    localServerToken: '',
     webdavPassword: '',
     gistToken: '',
     syncPassphrase: '',
@@ -26,6 +27,13 @@ export function createDefaultSecrets(): LocalSecrets {
 export function createDefaultSettings(now: number = Date.now()): Settings {
   return {
     enabled: true,
+    inferenceMode: 'offline_only',
+    localServer: {
+      baseUrl: 'http://127.0.0.1:8765',
+      timeoutMs: 2500,
+      healthTimeoutMs: 500,
+      syncIntervalSec: 60,
+    },
     rules: {
       blockExplicitAds: true,
       blockCommerceCards: true,
@@ -182,8 +190,27 @@ export function normalizeSettings(raw: Partial<Settings> | undefined, now: numbe
       gist: { ...base.sync.byos.gist, ...(raw.sync?.byos?.gist || {}) },
     },
   };
+  const localServer = {
+    ...base.localServer,
+    ...(raw.localServer || {}),
+  };
+  localServer.timeoutMs = clampNumber(localServer.timeoutMs, 500, 10000, 2500);
+  localServer.healthTimeoutMs = clampNumber(localServer.healthTimeoutMs, 200, 3000, 500);
+  localServer.syncIntervalSec = clampNumber(localServer.syncIntervalSec, 15, 600, 60);
+
+  let inferenceMode = raw.inferenceMode;
+  if (
+    inferenceMode !== 'local_server' &&
+    inferenceMode !== 'openai_direct' &&
+    inferenceMode !== 'offline_only'
+  ) {
+    inferenceMode = llm.enabled ? 'openai_direct' : 'offline_only';
+  }
+
   return {
     enabled: raw.enabled !== undefined ? Boolean(raw.enabled) : base.enabled,
+    inferenceMode,
+    localServer,
     rules,
     llm,
     profile,
@@ -205,9 +232,16 @@ export async function getSettings(now: number = Date.now()): Promise<Settings> {
 
 export async function saveSettings(partial: Partial<Settings>, now: number = Date.now()): Promise<Settings> {
   const current = await getSettings(now);
+  let nextMode = partial.inferenceMode ?? current.inferenceMode;
+  if (partial.inferenceMode === undefined && partial.llm?.enabled !== undefined) {
+    if (partial.llm.enabled && nextMode === 'offline_only') nextMode = 'openai_direct';
+    else if (!partial.llm.enabled && nextMode === 'openai_direct') nextMode = 'offline_only';
+  }
   const merged: Settings = {
     ...current,
     ...partial,
+    inferenceMode: nextMode,
+    localServer: { ...current.localServer, ...(partial.localServer || {}) },
     rules: { ...current.rules, ...(partial.rules || {}) },
     llm: { ...current.llm, ...(partial.llm || {}) },
     profile: { ...current.profile, ...(partial.profile || {}) },
@@ -248,6 +282,8 @@ export async function saveSecrets(partial: Partial<LocalSecrets>): Promise<Local
 
 export function extractSyncableSettings(settings: Settings): SyncableSettings {
   return {
+    inferenceMode: settings.inferenceMode,
+    localServer: JSON.parse(JSON.stringify(settings.localServer)),
     rules: JSON.parse(JSON.stringify(settings.rules)),
     llm: JSON.parse(JSON.stringify(settings.llm)),
     updatedAt: settings.updatedAt,
@@ -259,18 +295,21 @@ export async function getSyncMeta(): Promise<{
   lastByosAt: number;
   lastError?: string;
   pendingPushAt?: number;
+  localServerSyncVersion?: number;
 }> {
   const raw = await localGet<{
     lastSyncAt: number;
     lastByosAt: number;
     lastError?: string;
     pendingPushAt?: number;
+    localServerSyncVersion?: number;
   }>(SYNC_META_KEY);
   return {
     lastSyncAt: raw?.lastSyncAt || 0,
     lastByosAt: raw?.lastByosAt || 0,
     lastError: raw?.lastError,
     pendingPushAt: raw?.pendingPushAt,
+    localServerSyncVersion: raw?.localServerSyncVersion || 0,
   };
 }
 
@@ -279,6 +318,7 @@ export async function setSyncMeta(partial: {
   lastByosAt?: number;
   lastError?: string;
   pendingPushAt?: number;
+  localServerSyncVersion?: number;
 }): Promise<void> {
   const current = await getSyncMeta();
   await localSet(SYNC_META_KEY, { ...current, ...partial });

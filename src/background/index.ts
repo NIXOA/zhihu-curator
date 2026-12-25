@@ -18,6 +18,7 @@ import type {
 } from '../types/messages';
 import { getPipeline } from '../core/pipeline';
 import { LlmClient } from '../core/llm/client';
+import { LocalServerClient } from '../core/client/localServerClient';
 import {
   defaultZhihuFetcher,
   generateProfileFromSamples,
@@ -42,10 +43,12 @@ import {
   getDailyBudget,
   getSecrets,
   getSettings,
+  getSyncMeta,
   parseOfflineBackup,
   replaceSettings,
   saveSecrets,
   saveSettings,
+  setSyncMeta,
   type OfflineBackup,
 } from '../storage/settingsStore';
 import {
@@ -115,6 +118,51 @@ function enqueueSync<T>(task: () => Promise<T>): Promise<T> {
   const next = syncChain.then(task, task);
   syncChain = next.catch(() => {});
   return next;
+}
+
+async function buildLocalServerClient(settings?: Settings): Promise<LocalServerClient | null> {
+  const s = settings || (await getSettings());
+  if (s.inferenceMode !== 'local_server' || !s.localServer?.baseUrl) return null;
+  const secrets = await getSecrets();
+  return new LocalServerClient({
+    baseUrl: s.localServer.baseUrl,
+    token: secrets.localServerToken || '',
+    timeoutMs: s.localServer.timeoutMs,
+    healthTimeoutMs: s.localServer.healthTimeoutMs,
+  });
+}
+
+async function pullLocalServerSync(): Promise<{
+  ok: boolean;
+  syncVersion?: number;
+  aiMarked?: number;
+  authors?: number;
+  error?: string;
+}> {
+  const client = await buildLocalServerClient();
+  if (!client) return { ok: false, error: '未启用本机常驻服务模式' };
+  try {
+    const meta = await getSyncMeta();
+    const state = await client.pullSyncState(meta.localServerSyncVersion || 0);
+    const db = await ensureDbReady();
+    if (state.authors.length > 0) {
+      const existing = await db.listAllAuthors();
+      await db.bulkPutAuthors(mergeAuthors(existing, state.authors));
+    }
+    if (state.aiMarked.length > 0) {
+      const existingAi = await db.listAllAiMarked();
+      await db.bulkPutAiMarked(mergeAiMarkedItems(existingAi, state.aiMarked));
+    }
+    await setSyncMeta({ localServerSyncVersion: state.syncVersion, lastSyncAt: Date.now() });
+    return {
+      ok: true,
+      syncVersion: state.syncVersion,
+      aiMarked: state.aiMarked.length,
+      authors: state.authors.length,
+    };
+  } catch (e) {
+    return { ok: false, error: errMsg(e) };
+  }
 }
 
 async function buildLlmClient(settings?: Settings): Promise<LlmClient | null> {
@@ -449,6 +497,15 @@ async function handleMessage(msg: any, sender: chrome.runtime.MessageSender): Pr
         createdAt: now,
       });
       await scheduleSyncPush();
+      void buildLocalServerClient(settings).then((lsClient) =>
+        lsClient?.sendFeedback({
+          action: 'mark_ai',
+          item: { uid, url: record.url, title: record.title },
+          author: authorId
+            ? { authorId, urlToken: record.authorUrlToken, name: record.authorName }
+            : undefined,
+        }),
+      );
       return ok({
         record,
         author: updatedAuthor,
@@ -485,6 +542,14 @@ async function handleMessage(msg: any, sender: chrome.runtime.MessageSender): Pr
         createdAt: now,
       });
       await scheduleSyncPush();
+      void buildLocalServerClient(settings).then((lsClient) =>
+        lsClient?.sendFeedback({
+          action: 'unmark_ai',
+          item: { uid },
+          author: existing?.authorId ? { authorId: existing.authorId } : undefined,
+          rollbackStrike: payload.rollbackStrike !== false,
+        }),
+      );
       return ok({ unmarked: true, author: updatedAuthor });
     }
 
@@ -556,6 +621,30 @@ async function handleMessage(msg: any, sender: chrome.runtime.MessageSender): Pr
       return { ...res, ok: res.ok };
     }
 
+    case 'TEST_LOCAL_SERVER': {
+      const baseUrl = String(payload.baseUrl || '');
+      const token = String(payload.token || '');
+      if (!baseUrl) return fail('请填写本机常驻服务地址');
+      const client = new LocalServerClient({ baseUrl, token, healthTimeoutMs: 1200, timeoutMs: 2500 });
+      const res = await client.testConnection();
+      return { ...res, ok: res.ok };
+    }
+
+    case 'RETRAIN_LOCAL_SERVER': {
+      const client = await buildLocalServerClient();
+      if (!client) return fail('请先切换至「本机常驻轻量服务」模式并配置地址');
+      try {
+        const res = await client.retrain();
+        return ok(res);
+      } catch (e) {
+        return fail(errMsg(e));
+      }
+    }
+
+    case 'PULL_LOCAL_SERVER_SYNC': {
+      return await pullLocalServerSync();
+    }
+
     case 'SYNC_ACCOUNT': {
       const existing = await getAccountSyncProgress();
       if (existing.running) return fail('账号同步正在进行中');
@@ -574,7 +663,13 @@ async function handleMessage(msg: any, sender: chrome.runtime.MessageSender): Pr
             fetcher: zhihuFetcherWithTabProxy,
             llmClient: client,
           });
-          if (res.ok) await scheduleSyncPush();
+          if (res.ok) {
+            await scheduleSyncPush();
+            const samples = await getStoredSamples();
+            if (samples) {
+              void buildLocalServerClient(settings).then((ls) => ls?.syncProfile(samples).catch(() => {}));
+            }
+          }
           return res;
         } catch (e) {
           await setAccountSyncProgress({
@@ -922,6 +1017,9 @@ async function setupAlarms(): Promise<void> {
 async function periodicSync(): Promise<void> {
   try {
     const settings = await getSettings();
+    if (settings.inferenceMode === 'local_server') {
+      await pullLocalServerSync();
+    }
     const byosAuto = settings.sync.byos.provider !== 'none' && settings.sync.byos.autoSync;
     if (!settings.sync.chromeSyncEnabled && !byosAuto) return;
     await syncNow({ manual: false });
@@ -935,6 +1033,9 @@ async function onStartupOrInstall(): Promise<void> {
   await ensureOllamaDnrFromSettings();
   try {
     const settings = await getSettings();
+    if (settings.inferenceMode === 'local_server') {
+      await pullLocalServerSync();
+    }
     if (settings.sync.chromeSyncEnabled || (settings.sync.byos.provider !== 'none' && settings.sync.byos.autoSync)) {
       await syncNow({ manual: false });
     }
