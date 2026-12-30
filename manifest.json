@@ -1,9 +1,10 @@
 {
   "manifest_version": 3,
-  "name": "Zhihu Curator · 知乎自定义推荐算法",
-  "short_name": "Zhihu Curator",
+  "name": "Curator for Zhihu - 知乎信息流策展与过滤",
+  "short_name": "Curator for Zhihu",
   "version": "2.0.0",
-  "description": "三层漏斗降噪 + 账号兴趣画像 + AI 回答一键标记与防跳屏折叠 + LLM 精排与预算护栏 + 多端同步。",
+  "description": "非官方知乎网页端内容策展与个性化过滤工具：本地规则降噪、过时教程识别、AI 回答折叠、账号兴趣画像、可选 BYOK LLM 精排与多端同步。",
+  "homepage_url": "https://github.com/NIXOA/zhihu-curator",
   "minimum_chrome_version": "111",
   "icons": {
     "16": "icons/icon16.png",
@@ -12,7 +13,7 @@
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "Zhihu Curator",
+    "default_title": "Curator for Zhihu",
     "default_popup": "popup/index.html",
     "default_icon": {
       "16": "icons/icon16.png",
@@ -37,7 +38,6 @@
   ],
   "optional_host_permissions": [
     "https://*/*",
-    "http://*/*",
     "http://localhost/*",
     "http://127.0.0.1/*"
   ],

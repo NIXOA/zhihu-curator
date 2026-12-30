@@ -1,8 +1,8 @@
 {
   "name": "zhihu-curator",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "知乎自定义推荐算法 Chrome MV3 插件：三层漏斗降噪 + 账号画像 + LLM 精排 + 多端同步",
+  "description": "非官方知乎网页端内容策展与个性化过滤 Chrome MV3 插件",
   "type": "module",
   "license": "MIT",
   "scripts": {
@@ -11,7 +11,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
-    "icons": "node scripts/generate-icons.mjs"
+    "icons": "node scripts/generate-icons.mjs",
+    "zip": "npm run build && node scripts/package-zip.mjs"
   },
   "dependencies": {
     "dexie": "^4.0.10",

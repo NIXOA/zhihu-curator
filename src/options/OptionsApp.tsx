@@ -2588,12 +2588,19 @@ export function OptionsApp(): React.ReactElement {
     let pattern: string | null = null;
     try {
       const u = new URL(baseUrl);
+      const isLocal = u.hostname === 'localhost' || u.hostname === '127.0.0.1';
+      if (u.protocol === 'http:' && !isLocal) {
+        return {
+          ok: false,
+          error: '出于安全规范，扩展仅支持授权 https:// 或本机 http://localhost / http://127.0.0.1 地址；连接局域网服务请启用 HTTPS 或本地端口转发',
+        };
+      }
       // Match patterns do not accept ports; strip non-default ports so http://localhost:11434 maps to http://localhost/*
       if (u.protocol === 'http:' || u.protocol === 'https:') pattern = `${u.protocol}//${u.hostname}/*`;
     } catch {
       pattern = null;
     }
-    if (!pattern) return { ok: false, error: 'Base URL 格式无效，请填写完整 http(s) 地址' };
+    if (!pattern) return { ok: false, error: 'Base URL 格式无效，请填写完整 https:// 或 http://localhost 地址' };
     try {
       if (typeof chrome !== 'undefined' && chrome.permissions?.request) {
         const granted = await chrome.permissions.request({ origins: [pattern] });

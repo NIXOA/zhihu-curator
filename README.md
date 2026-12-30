@@ -1,7 +1,8 @@
-# Zhihu Curator · 知乎自定义推荐算法
+# Curator for Zhihu · 知乎信息流策展与过滤
 
-> 一款 Chrome Manifest V3 扩展：在浏览器端为知乎首页推荐流建立 **「三层漏斗降噪 + 账号兴趣画像 + LLM 语义精排 + 多端同步」** 的个人推荐系统。  
-> 保留知乎原生点赞 / 评论 / 收藏 / 关注等全部交互，无需自建服务器，不向第三方上传任何 Cookie 或浏览历史。
+> 一款非官方、独立开源的 Chrome Manifest V3 扩展：在浏览器端为知乎网页端提供 **「三层漏斗降噪 + AI 回答折叠 + 账号兴趣画像 + 可选 BYOK LLM 精排 + 多端同步」** 的个性化策展体验。
+>
+> **免责声明**：本项目与知乎（Zhihu）无任何官方隶属、合作或背书关系。隐私说明详见 [PRIVACY.md](PRIVACY.md)，Chrome 商店上架说明详见 [docs/CHROME_WEB_STORE.md](docs/CHROME_WEB_STORE.md)。
 
 <p align="center">
   <img src="public/icons/icon128.png" width="96" alt="Zhihu Curator icon" />
@@ -39,7 +40,10 @@ npm install
 # 2. 构建扩展（输出到 dist/）
 npm run build
 
-# 3. 在 Chrome 中加载
+# 3. （可选）一键打 Chrome Web Store 上传包（输出到 release/curator-for-zhihu-v2.0.0.zip）
+npm run zip
+
+# 4. 在 Chrome 中加载
 # 打开 chrome://extensions → 开启「开发者模式」→「加载已解压的扩展程序」→ 选择本仓库的 dist/ 目录
 ```
 
